@@ -32,38 +32,35 @@ The plugin talks to the Aether core through `bin/aether-ctl`. It can download th
 
 **Popup panel — Tunnel tab**
 
-- Gateway (Cloudflare colo + country), round-trip latency, WARP exit IP, local SOCKS5 address, exit location filter status, and traffic stats.
-- One-click connect/disconnect.
-- Transport presets: **MASQUE** (HTTP/3), **MASQUE HTTP/2**, **WireGuard**, **Gool** (WireGuard in MASQUE), **Gool Classic** (WireGuard in WireGuard), **MIM** (MASQUE-in-MASQUE), **Psiphon**, **Tor**.
-- First-class inline controls for **Psiphon** (WARP → Psiphon, Psiphon → WARP, Standalone Psiphon, quick region presets) and **Tor** (WARP → Tor, Tor → WARP, Standalone Tor, Onionoo relays).
-- Exit location guard card with quick country restriction presets (`Worldwide`, `!IR,AZ,RU`, `DE,SE,NL`, `US`).
-- Scan mode covering `balanced`, `turbo`, **`verified`** (measured connect-ip edges), `thorough`, and `ironclad`.
-- Obfuscation (noize) profile selectors covering all upstream values.
-- One-click copy of SOCKS5 / HTTP URLs, `all_proxy` exports, `curl` test command, and gateway cache clearing.
-
-**Popup panel — Settings tab**
-
-- Shows the active core binary, its version, and `CAP_NET_ADMIN` status.
-- Switch between every Aether core discovered on your system, or download the pinned, checksum-verified official release from GitHub with one click.
-- **Profile Presets**: 1-click profiles for `Default` (standard WARP), `Stealth` (anti-DPI with TLS 1.3 ClientHello fragmentation & ECH), `Speed` (turbo scan & cubic congestion), `Tor Multi-hop`, and `Psiphon Bypass`.
-- **Live Search & Category Navigation**: Filter any setting instantly by name or keyword across Core & Engine, Network & Ports, TLS 1.3 & Fingerprint Evasion, Circumvention, System Routing, and Zero Trust.
-- **Basic vs Advanced Toggle**: Keep the interface clean with essential controls or expand to configure all 60+ parameters.
-- **Per-Field Reset & Global Reset**: Reset individual settings to defaults with one click or restore factory defaults with confirmation.
-- **TLS 1.3 & Fingerprint Evasion (Core v2.4.0)**: ClientHello fragmentation (`--fragment`, `--fragment-size`, `--fragment-delay`), Encrypted Client Hello (`--ech auto`, `--ech-dns`, `--ech-domain`), synthetic GREASE injection, custom cipher suites, curve groups, ALPS draft version, and extension ordering.
+- Real live status in the hero (`MASQUE HTTP/2 · FRA (DE) · TUN`), latency badge, click-to-copy Exit IP & local SOCKS5/HTTP proxy addresses, uptime, and live upload/download counters.
+- Quick **System-Wide Routing (TUN)** status strip and toggle right on the main tab.
+- Bordered transport selectors: **MASQUE** (QUIC / HTTP/2), **WireGuard**, **Gool**, **Gool Classic**, **MIM**, **Psiphon**, and **Tor** with contextual Psiphon/Tor mode cards.
+- Searchable **Exit Location** picker (`SearchableDropdown`) with presets (`Worldwide`, `Safe EU`, `Non-Censored`) and custom filter support.
+- Quick tuning for **Scan Mode** and **Obfuscation (Noize)**, plus one-click `Copy Env`, `Curl`, `Clear Cache`, and `Doctor`.
 
 **Popup panel — Routing tab (optional system-wide routing)**
 
-- Route **all** system traffic through the Aether tunnel with the [Zeptun](https://github.com/Noisemux/zeptun) TUN engine (`v1.1.3`): `system traffic → Zeptun TUN → Aether local SOCKS5 → Aether tunnel`.
-- Completely optional and **off by default** — normal Aether behavior is untouched until you enable it.
-- Comprehensive engine controls: Engine profiles (Desktop, Mobile, Server), TUN MTU, IPv4 vs IPv4+IPv6, Strict routing (leak protection), Auto-redirect TCP (nftables netlink), DNS mode & custom in-tunnel DNS servers, Fake-IP remote resolution, DNS hijack (port 53 capture), TCP/IP stack mode, Congestion control, native vs TCP-carried UDP, TCP Fast Open, Hardware offloads, I/O backend (`auto`, `io_uring`, `epoll`), Zeptun log levels, persistent auto-start, UID exclusions, and route exclusions.
-- **Tor & Psiphon Guard**: Detects multi-hop egress and displays a warning card with 1-click mitigation for child-process loopback and UDP ASSOCIATE limitations.
+- Single canonical home for all [Zeptun](https://github.com/Noisemux/zeptun) (`v1.1.3`) TUN controls — no settings duplicated across tabs.
+- Basic & Advanced routing tuning: profile, MTU, IPv6, strict leak protection, persistent auto-start, DNS mode & resolvers, Fake-IP, port 53 hijack, UDP carrier, TCP/IP stack, congestion control, nftables auto-redirect, TFO, offloads, async I/O backend, CIDR/UID exclusions, log level, and custom binary path.
+- **Tor & Psiphon Notice**: Detects multi-hop egress with an atomic 1-click fix (`Fake-IP` + `UDP over TCP`).
 
-**Popup panel — Live Logs & Diagnostics tab**
+**Popup panel — Settings tab**
 
-- Sub-tab navigation switching seamlessly between **Core Logs**, **Zeptun Logs**, and **Diagnostics**.
-- Real-time auto-tailing with syntax color-coding, manual refresh, copy, and log clearing.
-- **Diagnostics & Health Doctor**: Runs `bin/aether-ctl doctor` in-panel to diagnose binary integrity, Linux capabilities, port availability, and helper presence.
-- **CLI Command Line Generator**: Generates and copies the exact command line executed by the daemon for troubleshooting and standalone execution.
+- **Profile Presets**: 1-click profiles (`Default`, `Stealth`, `Speed`, `Tor`, `Psiphon`) with active preset & modified counter.
+- **Schema-Driven Search & Categories**: Live search searches both Basic and Advanced settings automatically across Core, Network, TLS 1.3, Bypass, Zero Trust, and Modified views, with per-field reset and Reset All.
+- **Core Manager**: Active binary, version, `CAP_NET_ADMIN` badge, 1-click update banner, discovered cores switcher, and config backup/restore.
+
+**Popup panel — Logs & Diagnostics tab**
+
+- Theme-adaptive plain-text log viewer (`Core Logs` / `Zeptun Logs`) with live line filter, auto-tail, copy, and clear.
+- **Structured Health Doctor**: Visual pass/warn/fail health cards for Aether Core, Zeptun Engine, PT Helpers, and Egress Probe, plus active CLI command preview and full report copy.
+
+**Keyboard shortcuts**
+
+- `1`–`4`: Switch tabs (`Tunnel`, `Routing`, `Settings`, `Logs`)
+- `/`: Focus search in Settings
+- `r`: Force fresh status refresh
+- `Esc`: Close panel or active dialog
 
 **Missing-core handling**
 
@@ -224,18 +221,22 @@ Direct management via `bin/aether-ctl`:
 
 ```sh
 # Lifecycle & diagnostics
-bin/aether-ctl status               # Full JSON status
-bin/aether-ctl doctor               # System health check & capability inspection
-bin/aether-ctl command              # Print active core command line invocation
+bin/aether-ctl status [--fast|--fresh]  # Full JSON status (--fast skips external probe)
+bin/aether-ctl doctor [--json]          # System health check & capability inspection
+bin/aether-ctl command                  # Print active core command line invocation
 bin/aether-ctl start | stop | restart
 
 # Configuration management
-bin/aether-ctl get <key>            # Get configuration setting
-bin/aether-ctl set <key> <val>      # Set setting and hot-reload tunnel if running
-bin/aether-ctl reset <key|all>      # Restore field or full default configuration
-bin/aether-ctl preset <name>        # Apply preset: default, stealth, speed, tor_multihop, psiphon_bypass
-bin/aether-ctl export [file]        # Export configuration
-bin/aether-ctl import <file>        # Import and apply configuration
+bin/aether-ctl get <key>                # Get configuration setting
+bin/aether-ctl set <key> <val>          # Set setting and hot-reload if running
+bin/aether-ctl set-many k=v [k2=v2...]  # Atomically update multiple settings
+bin/aether-ctl reset <key|all>          # Restore field or full default configuration
+bin/aether-ctl preset <name>            # Apply preset: default, stealth, speed, tor_multihop, psiphon_bypass
+bin/aether-ctl export [file]            # Export configuration
+bin/aether-ctl import <file>            # Import and apply configuration
+
+# Development & verification
+./tests/run_all.sh                      # Run shell syntax, controller, schema parity, Model.js, and manifest checks
 ```
 
 ## Data and file paths

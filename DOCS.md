@@ -1,6 +1,6 @@
 # omarchy-aether — Reference
 
-Deep documentation for the `cluvex.aether` Omarchy shell plugin (Plugin `v2.0.0`, Aether core `v2.4.0`, Zeptun `v1.1.3`). For a quick start see [README.md](README.md). For the Aether core itself, see the [upstream docs](https://github.com/CluvexStudio/Aether/blob/main/Docs/DOCS.en.md) — this document covers the plugin.
+Deep documentation for the `cluvex.aether` Omarchy shell plugin (Plugin `v2.1.0`, Aether core `v2.4.0`, Zeptun `v1.1.3`). For a quick start see [README.md](README.md). For the Aether core itself, see the [upstream docs](https://github.com/CluvexStudio/Aether/blob/main/Docs/DOCS.en.md) — this document covers the plugin.
 
 ### Dedicated Documentation Guides
 
@@ -14,35 +14,42 @@ Deep documentation for the `cluvex.aether` Omarchy shell plugin (Plugin `v2.0.0`
 
 ```
 ~/.config/omarchy/plugins/cluvex.aether/
-├── manifest.json        # Plugin contract (kind: bar-widget, v2.0.0)
-├── Panel.qml            # Entry point: bar button + popup panel (4 tabs)
-├── Service.qml          # Quickshell Process/Timer layer driving aether-ctl
-├── Model.js             # JSON parsing, formatting, schema, presets, log colorization
-├── AetherIcon.qml       # Vector shield icon (bar + hero), state-aware
-├── bin/aether-ctl       # Bash CLI: status, lifecycle, config, doctor, presets, system routing
-├── docs/                # Comprehensive architecture and configuration guides
+├── manifest.json        # Plugin contract (kind: bar-widget, v2.1.0)
+├── Panel.qml            # Entry point: bar button, IPC, hero, 4-tab shell, shortcuts
+├── Service.qml          # Panel-aware polling, action queue, generation-guarded Processes
+├── Model.js             # Canonical SCHEMA, parseStatus, presets, search, plain-text log & doctor parsers
+├── AetherIcon.qml       # Theme-aware vector shield icon (respects Style.reduceMotion)
+├── components/          # Reusable qs.Ui components (SectionCard, SegmentedRow, MetricTile, StatusBadge, SettingControl)
+├── tabs/                # Dedicated tab views (TunnelTab, RoutingTab, SettingsTab, LogsTab)
+├── i18n/                # Omarchy Commons.Translations string catalogs (en.json)
+├── bin/
+│   ├── aether-ctl       # Thin CLI dispatcher
+│   └── lib/             # Modular Bash libraries (common, config, core, zeptun, install, doctor)
+├── tests/               # Automated controller, schema parity, and Model.js test suite
+├── docs/                # Architecture, settings, transport, routing, and troubleshooting guides
 └── systemd/             # Optional user units (aether.service, zeptun.service)
 ```
 
-Data flow: `Panel.qml` instantiates `Service.qml`, which shells out to `bin/aether-ctl`. The ctl script is the single source of truth — it owns `~/.config/omarchy-aether/config.env`, starts/stops the daemon, and prints a JSON status blob on stdout that `Model.parseStatus` consumes. No Quickshell process is started by the plugin; it loads inside the Omarchy shell.
+Data flow: `Panel.qml` instantiates `Service.qml`, which resolves `bin/aether-ctl` relative to the plugin directory. `bin/lib/config.sh` holds the declarative config registry (`CONFIG_SPECS`) that drives loading, atomic saving, validation, `get`/`set`/`set-many`/`reset`, and `status` JSON output. `Model.js` mirrors that schema to drive `SettingControl.qml` dynamically.
 
-**Status polling:** `Service.qml` polls `aether-ctl status` every 4 s while connected, 12 s otherwise. Each status includes a probe (`curl` through the SOCKS5 port against `https://www.cloudflare.com/cdn-cgi/trace`) — so "Connected" always means *verified end-to-end traffic*, not just a live PID.
+**Panel-aware polling:** when the panel is closed, `Service.qml` polls `aether-ctl status --fast` every 15 s while running (30 s when stopped), avoiding external HTTPS probes and background log fetches. While open, it polls `status` every 5 s (with an 8 s probe cache) and tails logs only when the Logs tab is active.
 
-**Logs:** the daemon writes to `~/.local/share/omarchy-aether/aether.log` (rotated at 2 MB). Live Logs polls the last 100 lines; there is no streaming tail. `Model.colorizeLogsToHtml` colorizes by level: errors red, warnings amber, successes accent, plugin lines blue.
+**Logs:** the daemon writes to `~/.local/share/omarchy-aether/aether.log` (rotated at 2 MB). `LogsTab.qml` renders plain-text (`Text.PlainText`) delegates via `Model.parseLogLines` colored with `Commons.Color` semantic tokens so logs adapt cleanly to both dark and light Omarchy themes without rich-text parsing.
 
-**Config changes:** every `aether-ctl set` saves `config.env` and, if the daemon is running, immediately restarts it — UI changes take effect in ~1 s without a manual restart.
+**Config changes:** `aether-ctl set` and atomic `aether-ctl set-many` validate first, save `config.env` atomically, and restart only the affected process (core vs. Zeptun) while preserving `SYSROUTE_ENABLED`. `Service.qml` queues rapid UI actions so clicks are never dropped.
 
 ## Command reference: `bin/aether-ctl`
 
 ```
-aether-ctl status                     # JSON status blob (see below)
-aether-ctl doctor                     # System health check & capability inspection
-aether-ctl command                    # Print active core command line invocation
+aether-ctl status [--fast|--fresh]    # JSON status blob (--fast skips external probe)
+aether-ctl doctor [--json]            # System health check (plain text or structured JSON)
+aether-ctl command                    # Print active core command line invocation (secrets redacted)
 aether-ctl start|stop|restart|toggle  # daemon lifecycle
 aether-ctl foreground                 # run in foreground (for systemd)
 aether-ctl install                    # download pinned official release (checksum-verified)
 aether-ctl get <key>                  # read current configuration setting
-aether-ctl set <key> <val>            # update one setting (hot-restarts)
+aether-ctl set <key> <val>            # update one setting (hot-restarts affected service)
+aether-ctl set-many k=v [k2=v2 ...]   # atomically validate & apply multiple settings
 aether-ctl reset <key|all>            # reset setting or all settings to defaults
 aether-ctl preset <name>              # apply preset (default, stealth, speed, tor_multihop, psiphon_bypass)
 aether-ctl export [file]              # export configuration to stdout or file
@@ -50,9 +57,9 @@ aether-ctl import <file>              # validate and import configuration file
 aether-ctl set-protocol <proto> <0|1> # atomic protocol + h2 switch
 aether-ctl cores                      # discovered core binaries
 aether-ctl remove-core [path]         # delete a core (stops daemon if active; managed dir removed whole)
-aether-ctl logs [N]                   # last N log lines (default 60)
-aether-ctl clear-logs|clear-cache     # housekeeping (cache = lastconn/secondary)
-aether-ctl probe                      # raw curl trace through the tunnel
+aether-ctl logs [N]                   # last N log lines (default 100)
+aether-ctl clear-logs|clear-cache     # housekeeping (cache = lastconn/secondary/trace)
+aether-ctl probe                      # raw curl trace through the active egress
 aether-ctl system-route status        # Zeptun system-routing state (JSON)
 aether-ctl system-route start         # route all traffic through Aether via Zeptun
 aether-ctl system-route stop|restart  # bring routing down / bounce it
@@ -60,6 +67,7 @@ aether-ctl zeptun-logs [N]            # last N lines of the engine log
 aether-ctl zeptun-clear-logs          # truncate the engine log
 aether-ctl zeptun-install             # download pinned Zeptun release (checksum-verified)
 aether-ctl zeptun-remove [path]       # delete the engine binary (stops routing if running)
+aether-ctl update-cores               # upgrade managed core & Zeptun to pinned versions
 ```
 
 ### `set` keys

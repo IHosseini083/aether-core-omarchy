@@ -1,20 +1,22 @@
 import QtQuick
 import QtQuick.Shapes
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Item {
   id: root
 
   property real iconSize: Style.font.icon
-  property color color: Color.foreground
-  property color accentColor: Color.accent
-  property color badgeColor: Color.urgent
+  property color color: Commons.Color.foreground
+  property color accentColor: Commons.Color.accent
+  property color badgeColor: Commons.Color.urgent
   property bool active: false
   property bool connecting: false
   property bool crossed: false
   property bool warning: false
   property bool routed: false
+
   width: iconSize
   height: iconSize
   implicitWidth: iconSize
@@ -22,6 +24,10 @@ Item {
 
   readonly property real cx: width / 2
   readonly property real cy: height / 2
+
+  onConnectingChanged: {
+    if (!connecting) glyph.opacity = 1.0
+  }
 
   Shape {
     id: glyph
@@ -31,9 +37,11 @@ Item {
 
     // Outer geometric shield
     ShapePath {
-      strokeColor: root.warning ? root.badgeColor : (root.active ? root.accentColor : (root.connecting ? root.accentColor : root.color))
+      strokeColor: root.warning
+        ? root.badgeColor
+        : (root.active || root.connecting ? root.accentColor : root.color)
       strokeWidth: Math.max(1.8, root.iconSize * 0.11)
-      fillColor: root.active ? Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.18) : "transparent"
+      fillColor: root.active ? Util.alpha(root.accentColor, 0.18) : "transparent"
       capStyle: ShapePath.RoundCap
       joinStyle: ShapePath.RoundJoin
 
@@ -48,10 +56,10 @@ Item {
       PathLine { x: root.cx; y: root.iconSize * 0.1 }
     }
 
-    // Inner lock / tunnel core
+    // Inner tunnel diamond
     ShapePath {
       strokeColor: "transparent"
-      fillColor: root.active ? root.accentColor : (root.connecting ? root.accentColor : root.color)
+      fillColor: root.active || root.connecting ? root.accentColor : root.color
 
       startX: root.cx
       startY: root.cy - root.iconSize * 0.16
@@ -61,21 +69,20 @@ Item {
       PathLine { x: root.cx - root.iconSize * 0.16; y: root.cy }
       PathLine { x: root.cx; y: root.cy - root.iconSize * 0.16 }
     }
-  }
 
-  // Connecting pulsing animation
-  SequentialAnimation on opacity {
-    running: root.connecting
-    loops: Animation.Infinite
-    NumberAnimation { to: 0.25; duration: 450; easing.type: Easing.InOutQuad }
-    NumberAnimation { to: 1.0; duration: 450; easing.type: Easing.InOutQuad }
+    SequentialAnimation on opacity {
+      running: root.connecting && !Style.reduceMotion
+      loops: Animation.Infinite
+      NumberAnimation { to: 0.3; duration: Style.duration(450); easing.type: Easing.OutCubic }
+      NumberAnimation { to: 1.0; duration: Style.duration(450); easing.type: Easing.OutCubic }
+    }
   }
 
   // Disconnected slash
   Rectangle {
     visible: root.crossed && !root.active && !root.connecting
     anchors.centerIn: parent
-    width: parent.width * 1.3
+    width: parent.width * 1.25
     height: Math.max(2, parent.height * 0.11)
     radius: height / 2
     color: root.color
@@ -83,35 +90,36 @@ Item {
     rotation: -45
   }
 
-  // System-routing indicator: small dot, bottom-left
+  // System-routing (TUN) dot, bottom-left
   BorderSurface {
     visible: root.routed
-    width: Math.max(8, parent.width * 0.4)
+    width: Math.max(7, Math.round(parent.width * 0.38))
     height: width
     radius: width / 2
     color: root.accentColor
     anchors.left: parent.left
     anchors.bottom: parent.bottom
-    borderSpec: Border.flat(Color.popups.background, 1)
+    borderSpec: Border.flat(Commons.Color.popups.background, 1)
   }
 
-  // Warning badge
+  // Warning badge, bottom-right
   BorderSurface {
     visible: root.warning
-    width: Math.max(9, parent.width * 0.45)
+    width: Math.max(8, Math.round(parent.width * 0.44))
     height: width
     radius: width / 2
     color: root.badgeColor
     anchors.right: parent.right
     anchors.bottom: parent.bottom
-    borderSpec: Border.flat(Color.popups.background, 1)
+    borderSpec: Border.flat(Commons.Color.popups.background, 1)
 
     Text {
+      textFormat: Text.PlainText
       anchors.centerIn: parent
       text: "!"
-      color: Color.background
+      color: Commons.Color.background
       font.family: Style.font.family
-      font.pixelSize: Math.max(7, parent.height * 0.75)
+      font.pixelSize: Math.max(7, Math.round(parent.height * 0.72))
       font.bold: true
     }
   }
