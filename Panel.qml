@@ -34,13 +34,14 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
   readonly property color barGlyphColor: {
-    if (!aether.installed || aether.lastError !== "") return urgent
+    if ((aether.statusLoaded && !aether.installed) || aether.lastError !== "") return urgent
     if (aether.connected) return accent
     if (aether.running) return foreground
     return dim
   }
 
   readonly property string heroMetaText: {
+    if (!aether.statusLoaded) return i18n.t("status.loading")
     if (!aether.installed) return i18n.t("hero.missingCore")
     if (!aether.running) return i18n.t("hero.disconnected")
     if (!aether.connected) return i18n.t("hero.connecting").arg(aether.protocolDisplay)
@@ -145,7 +146,7 @@ Panel {
           active: aether.connected
           connecting: aether.running && !aether.connected
           crossed: !aether.running
-          warning: !aether.installed || aether.lastError !== ""
+          warning: (aether.statusLoaded && !aether.installed) || aether.lastError !== ""
           routed: aether.zeptunState === "RUNNING"
         }
       }
@@ -238,7 +239,7 @@ Panel {
                 active: aether.connected
                 connecting: aether.running && !aether.connected
                 crossed: !aether.running
-                warning: !aether.installed || aether.lastError !== ""
+                warning: (aether.statusLoaded && !aether.installed) || aether.lastError !== ""
                 routed: aether.zeptunState === "RUNNING"
               }
             }
@@ -273,7 +274,7 @@ Panel {
 
           // Missing Core Alert Banner
           Comp.SectionCard {
-            visible: !aether.installed
+            visible: aether.statusLoaded && !aether.installed
             width: parent.width
             tone: "urgent"
             foreground: root.foreground
@@ -368,10 +369,10 @@ Panel {
 
             Text {
               textFormat: Text.PlainText
-              text: aether.binaryVersion !== "" ? aether.binaryVersion : i18n.t("footer.coreMissing")
+              text: aether.binaryVersion !== "" ? aether.binaryVersion : (aether.statusLoaded ? i18n.t("footer.coreMissing") : "…")
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
-              color: aether.installed ? root.dim : root.urgent
+              color: (!aether.statusLoaded || aether.installed) ? root.dim : root.urgent
             }
 
             Text {

@@ -44,10 +44,13 @@ get_zeptun_version() {
 is_zeptun_bin() {
   local candidate="$1"
   [[ -n "$candidate" && -x "$candidate" ]] || return 1
-  if timeout 3 "$candidate" help 2>&1 | grep -qiE "auto-route|socks5"; then
+  local out
+  out=$(timeout 5 "$candidate" help 2>&1 || true)
+  if [[ "${out,,}" == *"auto-route"* || "${out,,}" == *"socks5"* ]]; then
     return 0
   fi
-  timeout 3 "$candidate" --help 2>&1 | grep -qiE "auto-route|socks5"
+  out=$(timeout 5 "$candidate" --help 2>&1 || true)
+  [[ "${out,,}" == *"auto-route"* || "${out,,}" == *"socks5"* ]]
 }
 
 zeptun_discover_bin() {

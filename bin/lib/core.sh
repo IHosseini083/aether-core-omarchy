@@ -4,7 +4,9 @@
 is_cluvex_aether() {
   local candidate="$1"
   [[ -n "$candidate" && -f "$candidate" && -x "$candidate" ]] || return 1
-  timeout 3 "$candidate" --help 2>&1 | grep -iq "socks5"
+  local out
+  out=$(timeout 5 "$candidate" --help 2>&1 || true)
+  [[ "${out,,}" == *"socks5"* ]]
 }
 
 get_binary_version() {
@@ -31,7 +33,9 @@ discover_all_cores() {
     [[ -n "$cand" ]] || continue
     if [[ " $seen " != *" $cand "* ]]; then
       seen="$seen $cand"
-      is_cluvex_aether "$cand" && echo "$cand"
+      if is_cluvex_aether "$cand"; then
+        echo "$cand"
+      fi
     fi
   done
 
@@ -39,27 +43,44 @@ discover_all_cores() {
     [[ -n "$cand" ]] || continue
     if [[ " $seen " != *" $cand "* ]]; then
       seen="$seen $cand"
-      is_cluvex_aether "$cand" && echo "$cand"
+      if is_cluvex_aether "$cand"; then
+        echo "$cand"
+      fi
     fi
   done < <(which -a aether 2>/dev/null || true)
+
+  return 0
 }
 
 find_all_cores() {
   local cache="$RUN_DIR/cores.cache"
-  if [[ -f "$cache" ]]; then
+  if [[ -s "$cache" ]]; then
     local mtime now
     mtime=$(stat -c%Y "$cache" 2>/dev/null || echo 0)
     now=$(date +%s)
     if (( now - mtime < 30 )); then
-      cat "$cache"
-      return 0
+      local cached
+      cached=$(grep -v '^[[:space:]]*$' "$cache" 2>/dev/null || true)
+      if [[ -n "$cached" ]]; then
+        printf '%s\n' "$cached"
+        return 0
+      fi
     fi
   fi
 
   local result
-  result=$(discover_all_cores)
-  printf '%s\n' "$result" > "$cache"
-  printf '%s\n' "$result"
+  result=$(discover_all_cores || true)
+  if [[ -n "$result" ]]; then
+    local tmp_cache
+    tmp_cache=$(mktemp "$RUN_DIR/.cores.cache.XXXXXX" 2>/dev/null || true)
+    if [[ -n "$tmp_cache" ]]; then
+      printf '%s\n' "$result" > "$tmp_cache"
+      mv -f "$tmp_cache" "$cache" 2>/dev/null || rm -f "$tmp_cache"
+    fi
+    printf '%s\n' "$result"
+  else
+    rm -f "$cache" 2>/dev/null || true
+  fi
 }
 
 detect_aether_bin() {

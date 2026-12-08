@@ -45,13 +45,11 @@ test("default config reports 0 modified settings and detects default preset", ()
   assert.equal(Model.detectActivePreset(cfg), "default");
 });
 
-// 3. parseStatus handles empty / malformed JSON gracefully
-test("parseStatus returns safe defaults on invalid JSON", () => {
-  const d = Model.parseStatus("{not-json");
-  assert.equal(d.installed, false);
-  assert.equal(d.config.protocol, "masque");
-  assert.equal(d.config.socks_port, 1819);
-  assert.equal(d.config.stats, true);
+// 3. parseStatus returns null on empty / malformed JSON so live state is never clobbered
+test("parseStatus returns null on invalid JSON", () => {
+  assert.equal(Model.parseStatus("{not-json"), null);
+  assert.equal(Model.parseStatus(""), null);
+  assert.equal(Model.parseStatus("{}"), null);
 });
 
 // 4. parseStatus normalizes backend JSON fields into config map

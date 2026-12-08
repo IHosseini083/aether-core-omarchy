@@ -552,7 +552,9 @@ cmd_export_config() {
     chmod 600 "$target_file" 2>/dev/null || true
     echo "Configuration exported to $target_file"
   else
-    [[ -f "$CONFIG_FILE" ]] && cat "$CONFIG_FILE"
+    if [[ -f "$CONFIG_FILE" ]]; then
+      cat "$CONFIG_FILE"
+    fi
   fi
 }
 

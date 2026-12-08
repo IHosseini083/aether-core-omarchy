@@ -13,6 +13,7 @@ Item {
   property bool logsActive: false
 
   // Core status & metrics
+  property bool statusLoaded: false
   property string pluginVersion: "2.1.0"
   property bool installed: false
   property string binary: ""
@@ -108,6 +109,7 @@ Item {
 
   readonly property string protocolDisplay: Model.protocolLabel(protocol, h2)
   readonly property string statusSummary: {
+    if (!statusLoaded) return "Checking status…"
     if (!installed) return "Aether core not found"
     if (!running) return "Disconnected"
     if (!connected) return "Connecting (" + protocolDisplay + ")…"
@@ -333,6 +335,8 @@ Item {
       if (root._inFlightStatusGen !== root._statusGen) return
       if (code === 0 && root._statusOutput.length > 0) {
         var data = Model.parseStatus(root._statusOutput)
+        if (!data) return
+        root.statusLoaded = true
         root.pluginVersion = data.plugin_version
         root.installed = data.installed
         root.binary = data.binary

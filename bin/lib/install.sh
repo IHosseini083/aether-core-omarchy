@@ -315,5 +315,7 @@ cmd_update_cores() {
     fi
   fi
 
-  (( updated == 0 )) && echo "All managed cores are up to date."
+  if (( updated == 0 )); then
+    echo "All managed cores are up to date."
+  fi
 }

@@ -37,7 +37,7 @@ Column {
   // 1. Live Connection & Metrics Card
   // ---------------------------------------------------------------
   Comp.SectionCard {
-    visible: service.installed
+    visible: !service.statusLoaded || service.installed
     width: parent.width
     foreground: root.foreground
     accent: root.accent
@@ -166,7 +166,7 @@ Column {
   // 2. Quick System-Wide Routing (TUN) Strip
   // ---------------------------------------------------------------
   Comp.SectionCard {
-    visible: service.installed
+    visible: !service.statusLoaded || service.installed
     width: parent.width
     tone: service.zeptunState === "RUNNING" ? "accent" : (service.zeptunState === "FAILED" ? "urgent" : "normal")
     cardPadding: Style.space(10)

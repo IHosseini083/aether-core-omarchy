@@ -194,5 +194,20 @@ assert_eq "reset all resets scan" "balanced" "$("$CTL" get scan)"
 assert_eq "reset all keeps bin" "$TMP_ROOT/mockbin/aether" "$("$CTL" get bin)"
 assert_eq "reset all keeps zeptun_bin" "$TMP_ROOT/mockbin/zeptun" "$("$CTL" get zeptun_bin)"
 
+# 13. Regression: unrelated 'aether' theme binary on PATH must NOT break discovery
+mkdir -p "$TMP_ROOT/fakepath"
+cat > "$TMP_ROOT/fakepath/aether" <<'EOF'
+#!/usr/bin/env bash
+echo "Aether - Desktop Theme Generator"
+EOF
+chmod +x "$TMP_ROOT/fakepath/aether"
+cp "$TMP_ROOT/mockbin/aether" "$XDG_DATA_HOME/omarchy-aether/bin/aether"
+"$CTL" set bin "" >/dev/null
+CORES_FOUND="$(PATH="$TMP_ROOT/fakepath:$PATH" "$CTL" cores)"
+assert_eq "cores discovers real binary despite unrelated PATH aether" "$XDG_DATA_HOME/omarchy-aether/bin/aether" "$CORES_FOUND"
+PATH_STATUS="$(PATH="$TMP_ROOT/fakepath:$PATH" "$CTL" status --fast)"
+assert_eq "status installed=true with unrelated PATH aether" "true" "$(jq -r '.installed' <<< "$PATH_STATUS")"
+assert_eq "status discovered_cores populated" "1" "$(jq -r '.discovered_cores | length' <<< "$PATH_STATUS")"
+
 echo "test_ctl.sh: ${PASS} passed, ${FAIL} failed"
 (( FAIL == 0 ))

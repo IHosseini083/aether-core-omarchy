@@ -1306,15 +1306,15 @@ function parseStatus(rawJson) {
     config: cfg
   };
 
-  if (!rawJson || typeof rawJson !== "string") return base;
+  if (!rawJson || typeof rawJson !== "string") return null;
 
   var parsed;
   try {
     parsed = JSON.parse(rawJson);
   } catch (e) {
-    return base;
+    return null;
   }
-  if (!parsed || typeof parsed !== "object") return base;
+  if (!parsed || typeof parsed !== "object" || typeof parsed.installed !== "boolean") return null;
 
   // Populate config map from SCHEMA
   for (var i = 0; i < SCHEMA.length; i++) {

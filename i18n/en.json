@@ -11,6 +11,7 @@
   "tab.settings": "Settings",
   "tab.logs": "Logs",
 
+  "status.loading": "Checking status…",
   "status.connected": "Connected",
   "status.connecting": "Connecting…",
   "status.disconnected": "Disconnected",
