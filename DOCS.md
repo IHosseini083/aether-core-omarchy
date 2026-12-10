@@ -1,6 +1,6 @@
 # omarchy-aether — Reference
 
-Deep documentation for the `cluvex.aether` Omarchy shell plugin (Plugin `v2.1.0`, Aether core `v2.4.0`, Zeptun `v1.1.3`). For a quick start see [README.md](README.md). For the Aether core itself, see the [upstream docs](https://github.com/CluvexStudio/Aether/blob/main/Docs/DOCS.en.md) — this document covers the plugin.
+Deep documentation for the `cluvex.aether` Omarchy shell plugin (Plugin `v2.2.0`, Aether core `v2.4.0`, Zeptun `v1.1.3`). For a quick start see [README.md](README.md). For the Aether core itself, see the [upstream docs](https://github.com/CluvexStudio/Aether/blob/main/Docs/DOCS.en.md) — this document covers the plugin.
 
 ### Dedicated Documentation Guides
 
@@ -14,12 +14,12 @@ Deep documentation for the `cluvex.aether` Omarchy shell plugin (Plugin `v2.1.0`
 
 ```
 ~/.config/omarchy/plugins/cluvex.aether/
-├── manifest.json        # Plugin contract (kind: bar-widget, v2.1.0)
+├── manifest.json        # Plugin contract (kind: bar-widget, v2.2.0)
 ├── Panel.qml            # Entry point: bar button, IPC, hero, 4-tab shell, shortcuts
 ├── Service.qml          # Panel-aware polling, action queue, generation-guarded Processes
 ├── Model.js             # Canonical SCHEMA, parseStatus, presets, search, plain-text log & doctor parsers
 ├── AetherIcon.qml       # Theme-aware vector shield icon (respects Style.reduceMotion)
-├── components/          # Reusable qs.Ui components (SectionCard, SegmentedRow, MetricTile, StatusBadge, SettingControl)
+├── components/          # Reusable qs.Ui components (SectionCard, SegmentedRow, MetricTile, StatusBadge, SettingControl, ZeroTrustCard)
 ├── tabs/                # Dedicated tab views (TunnelTab, RoutingTab, SettingsTab, LogsTab)
 ├── i18n/                # Omarchy Commons.Translations string catalogs (en.json)
 ├── bin/
@@ -47,6 +47,9 @@ aether-ctl command                    # Print active core command line invocatio
 aether-ctl start|stop|restart|toggle  # daemon lifecycle
 aether-ctl foreground                 # run in foreground (for systemd)
 aether-ctl install                    # download pinned official release (checksum-verified)
+aether-ctl enroll [--team <name>]     # Zero Trust device enrollment (email OTP, JWT, or service token)
+aether-ctl unenroll [team]            # remove saved Zero Trust device identity for a team
+aether-ctl teams                      # list enrolled Zero Trust organizations
 aether-ctl get <key>                  # read current configuration setting
 aether-ctl set <key> <val>            # update one setting (hot-restarts affected service)
 aether-ctl set-many k=v [k2=v2 ...]   # atomically validate & apply multiple settings
@@ -126,7 +129,7 @@ aether-ctl update-cores               # upgrade managed core & Zeptun to pinned 
 | `access_token` | empty | `AETHER_ACCESS_TOKEN` (runtime env) | ✓ Advanced |
 | `access_id` / `access_secret` | empty | `AETHER_ACCESS_CLIENT_ID` / `AETHER_ACCESS_CLIENT_SECRET` (runtime env) | ✓ Advanced |
 | `access_email` | empty | `AETHER_ACCESS_EMAIL` (runtime env) | ✓ Advanced |
-| `enroll_address` | empty | `--enroll-address <host>` | ✓ Advanced |
+| `api_address` | empty | `--api-address <ip\|name[:port]>` (legacy `enroll_address` auto-migrates) | ✓ Settings |
 | `gateway` | `0`, `1` | `--gateway` (with `team`) | ✓ Advanced |
 | `tor_bind` / `tor_dir` | empty | `--tor-bind` / `--tor-dir` | ✓ Advanced |
 | `tor_http` | empty | `--tor-http` | ✓ Advanced |
@@ -191,7 +194,7 @@ All documented upstream flags now have a `set` key (see table above) except the 
 
 ```json
 {
-  "plugin_version": "2.0.0", "installed": true, "binary": "/path/to/aether", "binary_version": "aether 2.4.0",
+  "plugin_version": "2.2.0", "installed": true, "binary": "/path/to/aether", "binary_version": "aether 2.4.0",
   "core_pinned_version": "v2.4.0", "core_update_available": false,
   "has_cap_net_admin": true, "running": true, "pid": "1234", "connected": true,
   "ip": "104.28.x.x", "colo": "FRA", "loc": "IR", "warp": "on", "latency_ms": 1091,

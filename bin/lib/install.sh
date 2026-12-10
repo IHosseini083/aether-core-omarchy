@@ -108,19 +108,18 @@ cmd_install() {
     return 1
   }
 
-  mkdir -p "$BIN_DIR"
+  mkdir -p "$BIN_DIR" "$RUN_DIR/.staging"
   local url="https://github.com/CluvexStudio/Aether/releases/download/${AETHER_CORE_VERSION}/${release_file}"
-  local tmp_file
-  tmp_file=$(mktemp /tmp/aether-download.XXXXXX)
+  local tmp_file staging
+  tmp_file=$(mktemp "$RUN_DIR/.staging/aether-dl.XXXXXX")
+  staging=$(mktemp -d "$RUN_DIR/.staging/aether-ext.XXXXXX")
   echo "Downloading Aether ${AETHER_CORE_VERSION} ($arch)…"
 
   if ! download_verified_asset "$url" "$expected_sha" "$AETHER_CORE_MAX_BYTES" "$tmp_file"; then
-    rm -f "$tmp_file"
+    rm -rf "$tmp_file" "$staging"
     return 1
   fi
 
-  local staging
-  staging=$(mktemp -d /tmp/aether-extract.XXXXXX)
   if ! extract_core_archive "$tmp_file" "$staging"; then
     rm -rf "$staging" "$tmp_file"
     return 1
@@ -206,10 +205,10 @@ cmd_zeptun_install() {
     return 1
   }
 
-  mkdir -p "$BIN_DIR"
+  mkdir -p "$BIN_DIR" "$RUN_DIR/.staging"
   local url="https://github.com/Noisemux/zeptun/releases/download/${ZEPTUN_VERSION}/${release_file}"
   local tmp_file
-  tmp_file=$(mktemp /tmp/zeptun-download.XXXXXX)
+  tmp_file=$(mktemp "$RUN_DIR/.staging/zeptun-dl.XXXXXX")
   echo "Downloading Zeptun ${ZEPTUN_VERSION} ($arch)…"
 
   if ! download_verified_asset "$url" "$expected_sha" "$ZEPTUN_MAX_BYTES" "$tmp_file"; then

@@ -5,7 +5,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+Slice=aether.slice
 ExecStart=%h/.config/omarchy/plugins/cluvex.aether/bin/aether-ctl foreground
+KillMode=mixed
+TimeoutStopSec=15
 Restart=on-failure
 RestartSec=3
 

@@ -448,7 +448,7 @@ var SCHEMA = [
       { value: "off", label: "Off — standard SNI" },
       { value: "auto", label: "Auto — negotiate ECH via DoH / DNS" }
     ],
-    description: "Encrypt the TLS SNI using Cloudflare ECH configs."
+    description: "Encrypt TLS SNI using Cloudflare ECH configs (CLI also accepts base64 ECH configs)."
   },
   {
     key: "ech_dns",
@@ -811,7 +811,7 @@ var SCHEMA = [
       { value: "only", label: "Only — Onionoo relays exclusively" },
       { value: "off", label: "Off — BridgeDB bridges only" }
     ],
-    description: "How Aether discovers Tor entry relays."
+    description: "How Aether discovers Tor entry relays (CLI also accepts a numeric relay count, e.g. 80)."
   },
   {
     key: "tor_relay_ports",
@@ -1099,9 +1099,10 @@ var SCHEMA = [
     defaultValue: "udp",
     options: [
       { value: "udp", label: "Native UDP (SOCKS5 UDP ASSOCIATE)" },
-      { value: "tcp", label: "UDP over TCP (required for Tor/Psiphon)" }
+      { value: "tcp", label: "UDP over TCP (framed over control stream)" },
+      { value: "off", label: "Disabled — TCP only (recommended for Tor / Psiphon)" }
     ],
-    description: "How UDP packets entering zeptun0 are forwarded."
+    description: "How UDP packets entering zeptun0 are forwarded through SOCKS5."
   },
   {
     key: "sysroute_stack_mode",
@@ -1263,7 +1264,7 @@ function defaultConfigMap() {
 function parseStatus(rawJson) {
   var cfg = defaultConfigMap();
   var base = {
-    plugin_version: "2.1.0",
+    plugin_version: "2.2.0",
     installed: false,
     binary: "",
     binary_version: "",
@@ -1287,6 +1288,8 @@ function parseStatus(rawJson) {
     has_access_id: false,
     has_access_secret: false,
     has_access_token: false,
+    team_enrolled: false,
+    enrolled_teams: [],
     zeptun_state: "DISABLED",
     zeptun_available: false,
     zeptun_binary: "",
@@ -1299,6 +1302,8 @@ function parseStatus(rawJson) {
     zeptun_retries: 0,
     zeptun_uptime_s: 0,
     zeptun_error: "",
+    aether_in_cgroup: false,
+    zeptun_cgroup_isolation: false,
     sysroute_enabled: false,
     sysroute_egress: "",
     sysroute_egress_kind: "warp",
@@ -1364,6 +1369,8 @@ function parseStatus(rawJson) {
   base.has_access_id = parsed.has_access_id === true;
   base.has_access_secret = parsed.has_access_secret === true;
   base.has_access_token = parsed.has_access_token === true;
+  base.team_enrolled = parsed.team_enrolled === true;
+  base.enrolled_teams = Array.isArray(parsed.enrolled_teams) ? parsed.enrolled_teams : [];
   base.zeptun_state = String(parsed.zeptun_state || "DISABLED");
   base.zeptun_available = parsed.zeptun_available === true;
   base.zeptun_binary = String(parsed.zeptun_binary || "");
@@ -1376,6 +1383,8 @@ function parseStatus(rawJson) {
   base.zeptun_retries = Number(parsed.zeptun_retries) || 0;
   base.zeptun_uptime_s = Number(parsed.zeptun_uptime_s) || 0;
   base.zeptun_error = String(parsed.zeptun_error || "");
+  base.aether_in_cgroup = parsed.aether_in_cgroup === true;
+  base.zeptun_cgroup_isolation = parsed.zeptun_cgroup_isolation === true;
   base.sysroute_enabled = parsed.sysroute_enabled === true;
   base.sysroute_egress = String(parsed.sysroute_egress || "");
   base.sysroute_egress_kind = String(parsed.sysroute_egress_kind || "warp");
@@ -1471,6 +1480,81 @@ function zeptunStateLabel(state, error, available) {
     case "STOPPED":  return "System routing stopped";
     default:         return available ? "Ready (not routing)" : "Zeptun unavailable";
   }
+}
+
+// -----------------------------------------------------------------
+// Zero Trust Enrollment Helpers (matching aether/src/zerotrust.rs)
+// -----------------------------------------------------------------
+
+function normalizeTeamName(raw) {
+  var v = String(raw || "").trim().toLowerCase();
+  if (!v) return "";
+  v = v.replace(/^https?:\/\//, "");
+  v = v.split("/")[0];
+  if (v.endsWith(".cloudflareaccess.com")) {
+    v = v.slice(0, -".cloudflareaccess.com".length);
+  }
+  v = v.replace(/\.+$/, "");
+  return /^[a-z0-9_-]+$/.test(v) ? v : "";
+}
+
+function zeroTrustLoginUrl(rawTeam) {
+  var norm = normalizeTeamName(rawTeam);
+  return norm ? ("https://" + norm + ".cloudflareaccess.com/warp") : "";
+}
+
+function parseZeroTrustPromptLine(line) {
+  var clean = cleanLogLines(line).trim();
+  if (clean.indexOf("[zerotrust] login-code-needed") === 0) {
+    var attemptMatch = clean.match(/\battempt=(\d+)/);
+    var emailMatch = clean.match(/\bemail=(\S+)/);
+    return {
+      attempt: attemptMatch ? (Number(attemptMatch[1]) || 1) : 1,
+      email: emailMatch ? emailMatch[1] : ""
+    };
+  }
+  var ttyFirst = clean.match(/^A login code was emailed to\s+(\S+)\.?$/i);
+  if (ttyFirst) {
+    return { attempt: 1, email: ttyFirst[1].replace(/\.$/, "") };
+  }
+  var ttyRetry = clean.match(/That code was not accepted\.\s*Enter the code emailed to\s+(\S+)\s+again/i);
+  if (ttyRetry) {
+    return { attempt: 2, email: ttyRetry[1] };
+  }
+  return null;
+}
+
+function parseZeroTrustProgressLine(line) {
+  var clean = cleanLogLines(line);
+  if (/opening the device enrolment page/i.test(clean)) return "Opening Cloudflare Zero Trust enrolment page…";
+  if (/asking cloudflare to email a login code/i.test(clean)) return "Requesting one-time login code by email…";
+  if (/waiting for the login code/i.test(clean)) return "Waiting for email verification code…";
+  if (/that code was not accepted/i.test(clean)) return "That code was not accepted. Try entering it again.";
+  if (/signed in to team/i.test(clean)) return "Verified! Registering device with Cloudflare…";
+  if (/using the access token supplied/i.test(clean)) return "Using supplied JWT token to enroll device…";
+  if (/for a device enrolment token using the service token/i.test(clean)) return "Authenticating with service token…";
+  if (/enrolling this device into the Zero Trust/i.test(clean)) return "Enrolling device into Zero Trust organization…";
+  if (/enrolling MASQUE key/i.test(clean)) return "Enrolling MASQUE device certificate…";
+  if (/warp enabled for device/i.test(clean)) return "WARP enabled! Saving organization identity…";
+  if (/provisioned and saved/i.test(clean)) return "Enrollment saved!";
+  return "";
+}
+
+function extractZeroTrustError(rawOutput) {
+  var cleaned = cleanLogLines(rawOutput || "");
+  var lines = cleaned.split("\n").map(function(l) { return l.trim(); }).filter(Boolean);
+  var best = "";
+  for (var i = lines.length - 1; i >= 0; i--) {
+    var l = lines[i];
+    if (/error|failed|refused|not accepted|expired|not a jwt|does not offer|cannot|denied|invalid|required/i.test(l)) {
+      best = l;
+      break;
+    }
+  }
+  if (!best && lines.length > 0) best = lines[lines.length - 1];
+  // Strip common Rust env_logger / Error prefixes for crisp display
+  best = best.replace(/^\[[^\]]+\]\s*/, "").replace(/^Error:\s*/i, "").replace(/^API error:\s*/i, "").trim();
+  return best || "Zero Trust enrollment failed. Check Core Logs for details.";
 }
 
 var COUNTRY_METADATA = {
@@ -1650,7 +1734,8 @@ function buildDoctorCards(data) {
   var zDetail = !zInstalled
     ? "Not installed (optional)"
     : ((z.version || "Installed") + " · " + (z.state || "DISABLED")
-        + " · " + (z.cap_net_admin ? "CAP_NET_ADMIN ok" : "Missing CAP_NET_ADMIN"));
+        + " · " + (z.cap_net_admin ? "CAP_NET_ADMIN ok" : "Missing CAP_NET_ADMIN")
+        + (z.cgroup_isolation ? " · Cgroup guard active" : ""));
 
   var ptOk = String(h.lyrebird || "").indexOf("ok") === 0 && String(h.psiphon_tunnel_core || "").indexOf("ok") === 0;
   var ptAny = String(h.lyrebird || "").indexOf("ok") === 0 || String(h.psiphon_tunnel_core || "").indexOf("ok") === 0;
@@ -1897,7 +1982,7 @@ function filterSchema(searchQuery, category, showAdvanced, configMap, secretsFla
     if (onlyModified) {
       var hasSec = (item.type === "password" && secretsFlags) ? Boolean(secretsFlags["has_" + item.key]) : false;
       if (!isSettingModified(item.key, configMap ? configMap[item.key] : undefined, hasSec)) continue;
-    } else if (category && category !== "all" && item.category !== category) {
+    } else if (!searching && category && category !== "all" && item.category !== category) {
       continue;
     }
 

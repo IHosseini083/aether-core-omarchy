@@ -80,7 +80,7 @@ error: unexpected argument '--no-fragment' found
 Aether core `v2.4.0` removed `--no-fragment` and `--api-fragment`. Passing negative booleans is no longer supported upstream.
 
 #### Solution
-The plugin's `bin/aether-ctl` manages this automatically in v2.0.0. If you have legacy settings in `config.env`:
+The plugin's `bin/aether-ctl` manages this automatically in v2.1.0+. If you have legacy settings in `config.env`:
 ```sh
 bin/aether-ctl reset fragment
 bin/aether-ctl set fragment 0

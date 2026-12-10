@@ -63,13 +63,27 @@ cmd_doctor() {
     tun_dev="active"
   fi
 
-  local eg_kind eg_addr
+  local eg_kind eg_addr in_cgroup="no" cgroup_iso="no" nft_avail="no" zt_enrolled="no"
   eg_kind=$(tun_egress_kind)
   eg_addr=$(tun_egress_addr)
+  command -v nft &>/dev/null && nft_avail="yes"
+  if [[ -n "$TEAM" ]] && is_team_enrolled "$TEAM"; then
+    zt_enrolled="yes"
+  fi
+  if [[ -n "$apid" ]] && aether_cgroup_slice_info "$apid" >/dev/null 2>&1; then
+    in_cgroup="yes"
+    zeptun_cgroup_mark_is_active "$apid" && cgroup_iso="yes"
+  fi
 
   local egress_loop_warning=""
-  if [[ "$SYSROUTE_ENABLED" == "1" && "$eg_kind" != "warp" ]]; then
-    egress_loop_warning="Notice: $eg_kind transports only support TCP. Pluggable transport helpers (lyrebird/psiphon) do not inherit SO_MARK 0xff across exec. Fake-IP DNS and helper UID exclusion are recommended."
+  if [[ "$SYSROUTE_ENABLED" == "1" ]] && protocol_uses_helpers; then
+    if [[ "$cgroup_iso" == "yes" ]]; then
+      if [[ "$eg_kind" != "warp" ]]; then
+        egress_loop_warning="Cgroup v2 loopback isolation active ($AETHER_CGROUP_SLICE). $eg_kind egress carries TCP only (Fake-IP DNS enabled)."
+      fi
+    else
+      egress_loop_warning="Notice: $PROTOCOL helper processes do not inherit SO_MARK 0xff. Restart system routing with nftables available to enable cgroup v2 loopback isolation."
+    fi
   fi
 
   local probe_res="not checked"
@@ -91,6 +105,7 @@ cmd_doctor() {
     "cap_net_admin": $( [[ "$acap" == "yes" ]] && echo true || echo false ),
     "running": $( [[ "$arun" == "yes" ]] && echo true || echo false ),
     "pid": $(json_str "$apid"),
+    "in_cgroup": $( [[ "$in_cgroup" == "yes" ]] && echo true || echo false ),
     "socks_port": $(json_num "$SOCKS_PORT" 1819),
     "socks_port_status": $(json_str "$socks_listen")
   },
@@ -102,7 +117,9 @@ cmd_doctor() {
     "running": $( [[ "$zrun" == "yes" ]] && echo true || echo false ),
     "state": $(json_str "$zstate"),
     "pid": $(json_str "$zpid"),
-    "tun_device": $(json_str "$tun_dev")
+    "tun_device": $(json_str "$tun_dev"),
+    "cgroup_isolation": $( [[ "$cgroup_iso" == "yes" ]] && echo true || echo false ),
+    "nft_available": $( [[ "$nft_avail" == "yes" ]] && echo true || echo false )
   },
   "helpers": {
     "lyrebird": $(json_str "$pt_lyrebird"),
@@ -112,6 +129,8 @@ cmd_doctor() {
     "protocol": $(json_str "$PROTOCOL"),
     "egress_kind": $(json_str "$eg_kind"),
     "egress_addr": $(json_str "$eg_addr"),
+    "team": $(json_str "$TEAM"),
+    "team_enrolled": $( [[ "$zt_enrolled" == "yes" ]] && echo true || echo false ),
     "warning": $(json_str "$egress_loop_warning"),
     "probe": $(json_str "$probe_res")
   }
@@ -125,7 +144,7 @@ EOF
   echo "  Binary:        ${abin:-Not found}"
   echo "  Version:       ${aver:-N/A} (Pinned: ${AETHER_CORE_VERSION})"
   echo "  CAP_NET_ADMIN: $acap"
-  echo "  Running:       $arun (PID: ${apid:-none})"
+  echo "  Running:       $arun (PID: ${apid:-none}, Cgroup: $in_cgroup)"
   echo "  SOCKS5 Port:   ${SOCKS_PORT} ($socks_listen)"
   echo ""
   echo "Zeptun Engine:"
@@ -133,6 +152,7 @@ EOF
   echo "  Version:       ${zver:-N/A} (Pinned: ${ZEPTUN_VERSION})"
   echo "  CAP_NET_ADMIN: $zcap"
   echo "  State:         $zstate (Running: $zrun, Device: $tun_dev)"
+  echo "  Cgroup Guard:  $cgroup_iso (nftables: $nft_avail)"
   echo ""
   echo "Pluggable Transport Helpers:"
   echo "  Lyrebird:      $pt_lyrebird"
@@ -141,6 +161,9 @@ EOF
   echo "Routing & Egress:"
   echo "  Protocol:      $PROTOCOL"
   echo "  Egress Type:   $eg_kind ($eg_addr)"
+  if [[ -n "$TEAM" ]]; then
+    echo "  Zero Trust:    $TEAM (enrolled: $zt_enrolled)"
+  fi
   echo "  Egress Probe:  $probe_res"
   if [[ -n "$egress_loop_warning" ]]; then
     echo ""

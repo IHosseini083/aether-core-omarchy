@@ -31,6 +31,102 @@ json_num() {
   fi
 }
 
+# Serialize mutating CLI / watchdog invocations with a bounded advisory lock.
+# Uses a nested guard variable so internal re-entrant calls inside the same
+# process never deadlock on their own lockfile.
+with_lock() {
+  local lock_name="$1"
+  shift
+  local guard_var="_AETHER_LOCK_${lock_name^^}"
+  if [[ "${!guard_var:-0}" == "1" ]] || ! command -v flock &>/dev/null; then
+    "$@"
+    return $?
+  fi
+
+  local lock_file="$RUN_DIR/${lock_name}.lock"
+  local fd rc=0
+  exec {fd}>"$lock_file"
+  if ! flock -w 20 "$fd"; then
+    exec {fd}>&-
+    echo "Error: timed out waiting for ${lock_name} lock." >&2
+    return 1
+  fi
+  printf -v "$guard_var" '1'
+  "$@" || rc=$?
+  printf -v "$guard_var" '0'
+  exec {fd}>&-
+  return "$rc"
+}
+
+# Normalize a bare IP or CIDR into a valid CIDR prefix (e.g. 1.2.3.4 -> 1.2.3.4/32,
+# 2606::1 -> 2606::1/128). Returns 1 if malformed.
+normalize_cidr_prefix() {
+  local entry="$1"
+  if [[ "$entry" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]]; then
+    printf '%s' "$entry"
+    return 0
+  fi
+  if [[ "$entry" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    printf '%s/32' "$entry"
+    return 0
+  fi
+  if [[ "$entry" == *:* && "$entry" =~ ^[0-9a-fA-F:]+/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$ ]]; then
+    printf '%s' "$entry"
+    return 0
+  fi
+  if [[ "$entry" == *:* && "$entry" =~ ^[0-9a-fA-F:]+$ ]]; then
+    printf '%s/128' "$entry"
+    return 0
+  fi
+  return 1
+}
+
+# Normalize an IPv4, IPv6, or host:port DNS resolver into a valid Zeptun
+# addr.Endpoint string (ip:port or [ipv6]:port). Returns 1 if malformed.
+normalize_dns_endpoint() {
+  local raw="${1:-}"
+  raw="${raw#"${raw%%[![:space:]]*}"}"
+  raw="${raw%"${raw##*[![:space:]]}"}"
+  [[ -n "$raw" ]] || return 1
+
+  if [[ "$raw" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]{1,5}$ ]]; then
+    printf '%s' "$raw"
+    return 0
+  fi
+  if [[ "$raw" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    printf '%s:53' "$raw"
+    return 0
+  fi
+  if [[ "$raw" =~ ^\[[0-9a-fA-F:]+\]:[0-9]{1,5}$ ]]; then
+    printf '%s' "$raw"
+    return 0
+  fi
+  if [[ "$raw" == *:* && "$raw" =~ ^[0-9a-fA-F:]+$ ]]; then
+    printf '[%s]:53' "$raw"
+    return 0
+  fi
+  return 1
+}
+
+# Normalize a Zero Trust team name matching Aether's zerotrust::normalize_team.
+# Accepts bare team names ("acme") or full URLs ("https://acme.cloudflareaccess.com/warp").
+normalize_team_name() {
+  local val="${1:-}"
+  val="${val#"${val%%[![:space:]]*}"}"
+  val="${val%"${val##*[![:space:]]}"}"
+  val="${val,,}"
+  [[ -n "$val" ]] || return 1
+
+  val="${val#https://}"
+  val="${val#http://}"
+  val="${val%%/*}"
+  val="${val%.cloudflareaccess.com}"
+  val="${val%.}"
+
+  [[ -n "$val" && "$val" =~ ^[a-z0-9_-]+$ ]] || return 1
+  printf '%s' "$val"
+}
+
 is_version_older() {
   local v1="$1" v2="$2"
   v1="${v1#zeptun }"
@@ -91,7 +187,7 @@ get_plugin_version() {
   if [[ -f "$manifest" ]]; then
     sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n1
   else
-    echo "2.1.0"
+    echo "2.2.0"
   fi
 }
 

@@ -197,6 +197,15 @@ Column {
           }
         }
 
+        Connections {
+          target: root.service
+          function onActionInProgressChanged() {
+            if (!root.service.actionInProgress && !root.isSecret && !inputField.activeFocus && inputField.text !== root.stringValue) {
+              inputField.text = root.stringValue
+            }
+          }
+        }
+
         Component.onCompleted: {
           if (!root.isSecret) inputField.text = root.stringValue
         }

@@ -24,6 +24,7 @@ Column {
   signal requestRemoveCore(string binaryPath)
   signal requestResetAll()
   signal requestImportConfig(string filePath)
+  signal requestUnenrollTeam(string teamName)
 
   function focusSearch() {
     searchInput.forceActiveFocus()
@@ -187,7 +188,7 @@ Column {
         { id: "network",       label: "Network" },
         { id: "tls",           label: "TLS 1.3" },
         { id: "circumvention", label: "Bypass" },
-        { id: "zerotrust",     label: "Zero Trust" },
+        { id: "zerotrust",     label: (service.team !== "" && !service.teamEnrolled) || service.enrollState === "awaiting_code" ? "Zero Trust •" : "Zero Trust" },
         { id: "modified",      label: root.modifiedCount > 0 ? ("Modified (" + root.modifiedCount + ")") : "Modified" }
       ]
       delegate: Button {
@@ -413,6 +414,27 @@ Column {
     }
 
     PanelSeparator { width: parent.width }
+  }
+
+  // ---------------------------------------------------------------
+  // 4b. Zero Trust Interactive Enrollment & Organization Switcher
+  // ---------------------------------------------------------------
+  Comp.ZeroTrustCard {
+    visible: root.searchQuery.trim() === "" && root.category === "zerotrust"
+    width: parent.width
+    service: root.service
+    strings: root.strings
+    foreground: root.foreground
+    accent: root.accent
+    warningColor: root.warningColor
+    urgent: root.urgent
+    fontFamily: root.fontFamily
+    onRequestUnenrollTeam: function(teamName) { root.requestUnenrollTeam(teamName) }
+  }
+
+  PanelSeparator {
+    visible: root.searchQuery.trim() === "" && root.category === "zerotrust"
+    width: parent.width
   }
 
   // ---------------------------------------------------------------

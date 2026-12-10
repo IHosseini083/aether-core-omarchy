@@ -16,7 +16,7 @@ const modelSource = fs
 const Model = {};
 vm.runInNewContext(
   modelSource +
-    "\nObject.assign(exports, { SCHEMA, PRESETS, getSchemaItem, settingsTabCount, defaultConfigMap, parseStatus, isTor, isPsiphon, protocolLabel, formatColo, formatDuration, buildExitOptions, isPresetExitLoc, formatExitLocWithFlag, cleanLogLines, parseLogLines, parseDoctorJson, buildDoctorCards, formatDoctorText, isSettingModified, countModifiedSettings, detectActivePreset, filterSchema, routingSectionItems });",
+    "\nObject.assign(exports, { SCHEMA, PRESETS, getSchemaItem, settingsTabCount, defaultConfigMap, parseStatus, isTor, isPsiphon, protocolLabel, formatColo, formatDuration, buildExitOptions, isPresetExitLoc, formatExitLocWithFlag, cleanLogLines, parseLogLines, parseDoctorJson, buildDoctorCards, formatDoctorText, isSettingModified, countModifiedSettings, detectActivePreset, filterSchema, routingSectionItems, normalizeTeamName, zeroTrustLoginUrl, parseZeroTrustPromptLine, parseZeroTrustProgressLine, extractZeroTrustError });",
   { exports: Model }
 );
 
@@ -79,10 +79,10 @@ test("parseStatus maps aliases and redacts secrets", () => {
   assert.equal(Model.isSettingModified("access_secret", "", true), true);
 });
 
-// 5. Search searches across BOTH Basic & Advanced even when showAdvanced=false
-test("filterSchema finds advanced settings when searching with showAdvanced=false", () => {
+// 5. Search searches across BOTH Basic & Advanced AND all Settings categories
+test("filterSchema searches across categories and advanced settings when querying", () => {
   const cfg = Model.defaultConfigMap();
-  const hits = Model.filterSchema("ech_grease", "all", false, cfg, {}, false);
+  const hits = Model.filterSchema("ech_grease", "zerotrust", false, cfg, {}, false);
   assert.ok(hits.some((h) => h.key === "enable_ech_grease"));
   // Routing items stay out of Settings tab
   const routingHits = Model.filterSchema("mtu", "all", true, cfg, {}, false);
@@ -139,6 +139,34 @@ test("i18n/en.json parses cleanly", () => {
   const parsed = JSON.parse(raw);
   assert.equal(parsed["hero.title"], "Aether");
   assert.equal(typeof parsed["settings.modifiedCount"], "object");
+  assert.equal(typeof parsed["zerotrust.sendCode"], "string");
+});
+
+// 10. Zero Trust helpers match Aether's zerotrust.rs contract
+test("Zero Trust team normalization, OTP marker parsing, and error extraction", () => {
+  assert.equal(Model.normalizeTeamName("https://My-Team.cloudflareaccess.com/warp"), "my-team");
+  assert.equal(Model.normalizeTeamName("acme_org"), "acme_org");
+  assert.equal(Model.normalizeTeamName("bad team!"), "");
+  assert.equal(Model.zeroTrustLoginUrl("My-Team"), "https://my-team.cloudflareaccess.com/warp");
+
+  const p1 = Model.parseZeroTrustPromptLine("[zerotrust] login-code-needed attempt=1 email=alice@acme.com");
+  assert.equal(p1.attempt, 1);
+  assert.equal(p1.email, "alice@acme.com");
+  const p2 = Model.parseZeroTrustPromptLine("\x1b[32m[zerotrust] login-code-needed attempt=2 email=bob@corp.io\x1b[0m");
+  assert.equal(p2.attempt, 2);
+  assert.equal(p2.email, "bob@corp.io");
+  assert.equal(Model.parseZeroTrustPromptLine("[*] opening the device enrolment page"), null);
+
+  assert.ok(Model.parseZeroTrustProgressLine("[*] asking cloudflare to email a login code").length > 0);
+  assert.ok(Model.extractZeroTrustError("[ERROR] API error: team acme does not offer an email one-time code").includes("does not offer"));
+
+  const status = Model.parseStatus(JSON.stringify({
+    installed: true,
+    team_enrolled: true,
+    enrolled_teams: ["acme", "corp"]
+  }));
+  assert.equal(status.team_enrolled, true);
+  assert.deepEqual(Array.from(status.enrolled_teams), ["acme", "corp"]);
 });
 
 console.log(`test_model.mjs: ${passed} passed, 0 failed`);

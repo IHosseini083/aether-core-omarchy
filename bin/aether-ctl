@@ -44,35 +44,38 @@ load_config
 
 case "${1:-status}" in
   status)          shift || true; cmd_status "${1:-}" ;;
-  start)           cmd_start ;;
-  stop)            cmd_stop ;;
-  restart)         cmd_restart ;;
-  toggle)          cmd_toggle ;;
+  start)           with_lock ctl cmd_start ;;
+  stop)            with_lock ctl cmd_stop ;;
+  restart)         with_lock ctl cmd_restart ;;
+  toggle)          with_lock ctl cmd_toggle ;;
   foreground)      cmd_foreground ;;
-  install)         cmd_install ;;
+  install)         with_lock ctl cmd_install ;;
   get)             shift; cmd_get_config "$@" ;;
-  set)             shift; cmd_set_config "$@" ;;
-  set-many)        shift; cmd_set_many "$@" ;;
-  set-protocol)    shift; cmd_set_protocol "$@" ;;
-  reset)           shift; cmd_reset_config "$@" ;;
-  preset)          shift; cmd_apply_preset "$@" ;;
+  set)             shift; with_lock ctl cmd_set_config "$@" ;;
+  set-many)        shift; with_lock ctl cmd_set_many "$@" ;;
+  set-protocol)    shift; with_lock ctl cmd_set_protocol "$@" ;;
+  reset)           shift; with_lock ctl cmd_reset_config "$@" ;;
+  preset)          shift; with_lock ctl cmd_apply_preset "$@" ;;
   export)          shift; cmd_export_config "$@" ;;
-  import)          shift; cmd_import_config "$@" ;;
+  import)          shift; with_lock ctl cmd_import_config "$@" ;;
   command)         cmd_command ;;
   doctor)          shift; cmd_doctor "$@" ;;
+  enroll)          shift; cmd_enroll "$@" ;;
+  unenroll)        shift; with_lock ctl cmd_unenroll "${1:-}" ;;
+  teams)           cmd_teams ;;
   cores|list-cores) find_all_cores ;;
   logs)            cmd_logs "${2:-100}" ;;
   clear-logs)      cmd_clear_logs ;;
   clear-cache)     cmd_clear_cache ;;
-  remove-core)     shift; cmd_remove_core "${1:-}" ;;
+  remove-core)     shift; with_lock ctl cmd_remove_core "${1:-}" ;;
   probe)           probe_trace "$(tun_egress_addr)" ;;
   system-route)
     shift
     case "${1:-status}" in
       status)            cmd_system_route_status ;;
-      start)             cmd_system_route_start ;;
-      stop)              cmd_system_route_stop ;;
-      restart)           cmd_system_route_restart ;;
+      start)             with_lock zeptun cmd_system_route_start ;;
+      stop)              with_lock zeptun cmd_system_route_stop ;;
+      restart)           with_lock zeptun cmd_system_route_restart ;;
       zeptun-logs)       cmd_zeptun_logs "${2:-100}" ;;
       zeptun-clear-logs) cmd_zeptun_clear_logs ;;
       *)
@@ -83,11 +86,11 @@ case "${1:-status}" in
     ;;
   zeptun-logs)       cmd_zeptun_logs "${2:-100}" ;;
   zeptun-clear-logs) cmd_zeptun_clear_logs ;;
-  zeptun-install)    cmd_zeptun_install ;;
-  zeptun-remove)     shift; cmd_zeptun_remove "${1:-}" ;;
-  update-cores|upgrade) cmd_update_cores ;;
+  zeptun-install)    with_lock ctl cmd_zeptun_install ;;
+  zeptun-remove)     shift; with_lock ctl cmd_zeptun_remove "${1:-}" ;;
+  update-cores|upgrade) with_lock ctl cmd_update_cores ;;
   *)
-    echo "Usage: aether-ctl {status [--fast|--fresh]|start|stop|restart|toggle|foreground|install|get <key>|set <key> <val>|set-many k=v...|set-protocol <proto> [h2]|reset [key|all]|preset <name>|export [file]|import <file>|command|doctor [--json]|cores|remove-core [path]|logs [N]|clear-logs|clear-cache|probe|system-route {status|start|stop|restart|zeptun-logs|zeptun-clear-logs}|zeptun-install|zeptun-remove [path]|update-cores}" >&2
+    echo "Usage: aether-ctl {status [--fast|--fresh]|start|stop|restart|toggle|foreground|install|enroll [--team <name>] [--method email|token|service] [--email <addr>] [--force]|unenroll [team]|teams|get <key>|set <key> <val>|set-many k=v...|set-protocol <proto> [h2]|reset [key|all]|preset <name>|export [file]|import <file>|command|doctor [--json]|cores|remove-core [path]|logs [N]|clear-logs|clear-cache|probe|system-route {status|start|stop|restart|zeptun-logs|zeptun-clear-logs}|zeptun-install|zeptun-remove [path]|update-cores}" >&2
     exit 1
     ;;
 esac

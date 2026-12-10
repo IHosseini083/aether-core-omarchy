@@ -28,7 +28,7 @@ readonly -a CONFIG_SPECS=(
   "log_level|LOG_LEVEL|LOG_LEVEL|enum|info|error,warn,info,debug,trace|core"
   "stats|STATS|STATS|bool|1||core"
   "stats_secs|STATS_SECS|STATS_SECS|opt_int|||core"
-  "extra_args|EXTRA_ARGS|EXTRA_ARGS|string|||core"
+  "extra_args|EXTRA_ARGS|EXTRA_ARGS|string||safe_args|core"
 
   # Network & Ports
   "socks_port|SOCKS_PORT|SOCKS_PORT|int|1819|1024..65535|egress"
@@ -53,7 +53,7 @@ readonly -a CONFIG_SPECS=(
   "fragment|FRAGMENT|FRAGMENT|bool|0||core"
   "fragment_size|FRAGMENT_SIZE|FRAGMENT_SIZE|string|8-16||core"
   "fragment_delay|FRAGMENT_DELAY|FRAGMENT_DELAY|string|2-10||core"
-  "ech|ECH|ECH|enum|off|off,auto|core"
+  "ech|ECH|ECH|string|off|ech_spec|core"
   "ech_dns|ECH_DNS|ECH_DNS|string|||core"
   "ech_domain|ECH_DOMAIN|ECH_DOMAIN|string|||core"
   "tls_verify|TLS_VERIFY|TLS_VERIFY|enum|auto|auto,1,0|core"
@@ -66,7 +66,7 @@ readonly -a CONFIG_SPECS=(
   "tls_cert_compression|TLS_CERT_COMPRESSION|TLS_CERT_COMPRESSION|string|||core"
   "tls_alps|TLS_ALPS|TLS_ALPS|enum||,new,old|core"
   "tls_trust_anchors|TLS_TRUST_ANCHORS|TLS_TRUST_ANCHORS|string|||core"
-  "tls_server_padding|TLS_SERVER_PADDING|TLS_SERVER_PADDING|opt_int|||core"
+  "tls_server_padding|TLS_SERVER_PADDING|TLS_SERVER_PADDING|opt_int||0..65535|core"
   "enable_ech_grease|ENABLE_ECH_GREASE|ENABLE_ECH_GREASE|bool|0||core"
   "disable_ocsp_stapling|DISABLE_OCSP_STAPLING|DISABLE_OCSP_STAPLING|bool|0||core"
   "disable_sct|DISABLE_SCT|DISABLE_SCT|bool|0||core"
@@ -85,7 +85,7 @@ readonly -a CONFIG_SPECS=(
   "tor_bridges|TOR_BRIDGES|TOR_BRIDGES|enum||,on,off|core"
   "tor_bridge|TOR_BRIDGE|TOR_BRIDGE|string|||core"
   "tor_bridge_file|TOR_BRIDGE_FILE|TOR_BRIDGE_FILE|string|||core"
-  "tor_relays|TOR_RELAYS|TOR_RELAYS|enum|auto|,auto,only,off|core"
+  "tor_relays|TOR_RELAYS|TOR_RELAYS|string|auto|tor_relays_spec|core"
   "tor_relay_ports|TOR_RELAY_PORTS|TOR_RELAY_PORTS|enum|web|,web,any|core"
   "tor_pt|TOR_PT|TOR_PT|string|||core"
   "tor_pt_dir|TOR_PT_DIR|TOR_PT_DIR|string|||core"
@@ -103,7 +103,7 @@ readonly -a CONFIG_SPECS=(
   "psiphon_bin|PSIPHON_BIN|PSIPHON_BIN|string|||core"
 
   # Zero Trust
-  "team|TEAM|TEAM|string|||core"
+  "team|TEAM|TEAM|string||team_name|core"
   "gateway|GATEWAY|GATEWAY|bool|0||core"
   "access_id|ACCESS_ID|ACCESS_ID|string|||core"
   "access_secret|ACCESS_SECRET|ACCESS_SECRET|secret|||core"
@@ -119,7 +119,7 @@ readonly -a CONFIG_SPECS=(
   "sysroute_dns_hijack|SYSROUTE_DNS_HIJACK|SYSROUTE_DNS_HIJACK|bool|1||zeptun"
   "sysroute_preset|SYSROUTE_PRESET|SYSROUTE_PRESET|enum|desktop|desktop,mobile,server|zeptun"
   "sysroute_mtu|SYSROUTE_MTU|SYSROUTE_MTU|int|1500|576..65535|zeptun"
-  "sysroute_udp_mode|SYSROUTE_UDP_MODE|SYSROUTE_UDP_MODE|enum|udp|udp,tcp|zeptun"
+  "sysroute_udp_mode|SYSROUTE_UDP_MODE|SYSROUTE_UDP_MODE|enum|udp|udp,tcp,off|zeptun"
   "sysroute_persistent|SYSROUTE_PERSISTENT|SYSROUTE_PERSISTENT|bool|0||zeptun"
   "sysroute_exclude|SYSROUTE_EXCLUDE|SYSROUTE_EXCLUDE|string|||zeptun"
   "sysroute_exclude_uids|SYSROUTE_EXCLUDE_UIDS|SYSROUTE_EXCLUDE_UIDS|string|||zeptun"
@@ -201,9 +201,18 @@ normalize_config_value() {
       return 0
       ;;
     opt_int)
-      if [[ -n "$val" && ! "$val" =~ ^[0-9]+$ ]]; then
-        echo "Error: $key must be an integer or empty." >&2
-        return 1
+      if [[ -n "$val" ]]; then
+        if [[ ! "$val" =~ ^[0-9]+$ ]]; then
+          echo "Error: $key must be an integer or empty." >&2
+          return 1
+        fi
+        if [[ "$constr" == *..* ]]; then
+          local min="${constr%%..*}" max="${constr##*..}"
+          if (( val < min || val > max )); then
+            echo "Error: $key must be between $min and $max." >&2
+            return 1
+          fi
+        fi
       fi
       printf '%s' "$val"
       return 0
@@ -218,6 +227,11 @@ normalize_config_value() {
       return 1
       ;;
     string|secret)
+      # Reject embedded NUL or carriage returns; allow newlines only for multi-bridge fields
+      if [[ "$key" != "tor_bridge" && "$key" != "tor_pt" && "$val" == *$'\n'* ]]; then
+        echo "Error: $key cannot contain newlines." >&2
+        return 1
+      fi
       case "$constr" in
         aether_bin)
           if [[ -n "$val" ]] && ! is_cluvex_aether "$val"; then
@@ -242,6 +256,40 @@ normalize_config_value() {
               echo "Error: upstream port cannot be 0." >&2
               return 1
             fi
+          fi
+          ;;
+        ech_spec)
+          if [[ -z "$val" || "$val" == "off" || "$val" == "auto" ]]; then
+            [[ -z "$val" ]] && val="off"
+          elif [[ ! "$val" =~ ^[A-Za-z0-9+/=_-]+$ ]]; then
+            echo "Error: ech must be 'off', 'auto', or a base64 ECH config." >&2
+            return 1
+          fi
+          ;;
+        tor_relays_spec)
+          if [[ -z "$val" || "$val" == "auto" || "$val" == "only" || "$val" == "off" ]]; then
+            :
+          elif [[ "$val" =~ ^[0-9]+$ ]] && (( val >= 1 && val <= 10000 )); then
+            :
+          else
+            echo "Error: tor_relays must be auto, only, off, or a count (1-10000)." >&2
+            return 1
+          fi
+          ;;
+        safe_args)
+          if [[ "$val" == *'$('* || "$val" == *'`'* || "$val" == *';'* || "$val" == *'|'* || "$val" == *'&'* ]]; then
+            echo "Error: extra_args contains disallowed shell metacharacters." >&2
+            return 1
+          fi
+          ;;
+        team_name)
+          if [[ -n "$val" ]]; then
+            local norm_team
+            if ! norm_team=$(normalize_team_name "$val"); then
+              echo "Error: team must be a valid Cloudflare Zero Trust team name (letters, numbers, hyphens, underscores)." >&2
+              return 1
+            fi
+            val="$norm_team"
           fi
           ;;
       esac
@@ -543,18 +591,34 @@ cmd_apply_preset() {
 }
 
 cmd_export_config() {
-  local target_file="${1:-}"
+  local redact=0 target_file=""
+  while (( $# > 0 )); do
+    case "$1" in
+      --redact-secrets) redact=1; shift ;;
+      *)                target_file="$1"; shift ;;
+    esac
+  done
   target_file="${target_file/#\~/$HOME}"
   save_config >/dev/null
+
+  local content
+  if (( redact == 1 )); then
+    content=$(sed -E 's/^(AETHER_CFG_ACCESS_(SECRET|TOKEN))=.*/\1=""/' "$CONFIG_FILE")
+  else
+    content=$(cat "$CONFIG_FILE")
+  fi
+
   if [[ -n "$target_file" ]]; then
-    mkdir -p "$(dirname -- "$target_file")" 2>/dev/null || true
-    cp "$CONFIG_FILE" "$target_file"
-    chmod 600 "$target_file" 2>/dev/null || true
+    local target_dir tmp_export
+    target_dir="$(dirname -- "$target_file")"
+    mkdir -p "$target_dir" 2>/dev/null || true
+    tmp_export=$(mktemp "$target_dir/.aether-export.XXXXXX")
+    chmod 600 "$tmp_export" 2>/dev/null || true
+    printf '%s\n' "$content" > "$tmp_export"
+    mv -f "$tmp_export" "$target_file"
     echo "Configuration exported to $target_file"
   else
-    if [[ -f "$CONFIG_FILE" ]]; then
-      cat "$CONFIG_FILE"
-    fi
+    printf '%s\n' "$content"
   fi
 }
 
@@ -564,9 +628,25 @@ cmd_import_config() {
   [[ -n "$source_file" ]] || { echo "Usage: aether-ctl import <file>" >&2; return 1; }
   [[ -f "$source_file" ]] || { echo "Error: file '$source_file' not found." >&2; return 1; }
 
-  # Strict inert-shell check: allow only AETHER_CFG_NAME=value where value is
-  # empty, single-quoted, or backslash-escaped plain characters (printf %q).
-  local line
+  # Bound file size so huge or special files cannot stall or OOM import.
+  local file_size
+  file_size=$(stat -c%s "$source_file" 2>/dev/null || echo 999999)
+  if (( file_size > 131072 )); then
+    echo "Error: import file exceeds 128 KiB limit." >&2
+    return 1
+  fi
+
+  # Build allowlist of known AETHER_CFG_* suffixes (+ legacy migration keys).
+  local known_cfg=" ENROLL_ADDRESS API_FRAGMENT "
+  local row k v c t d r s
+  for row in "${CONFIG_SPECS[@]}"; do
+    IFS='|' read -r k v c t d r s <<< "$row"
+    known_cfg+="${c} "
+  done
+
+  # Strict inert-shell check: allow only known AETHER_CFG_NAME=value where value
+  # is empty, single-quoted, or backslash-escaped plain characters (printf %q).
+  local line cfg_name suffix
   local re_name='^AETHER_CFG_[A-Z0-9_]+='
   local re_plain="^([A-Za-z0-9_@%+=:,./^-]|\\\\.)*$"
   local re_quoted="^'[^']*'$"
@@ -576,15 +656,24 @@ cmd_import_config() {
       echo "Error: file contains invalid line: $line" >&2
       return 1
     fi
+    cfg_name="${line%%=*}"
+    suffix="${cfg_name#AETHER_CFG_}"
+    if [[ "$known_cfg" != *" ${suffix} "* ]]; then
+      echo "Error: unknown configuration key in import file: $cfg_name" >&2
+      return 1
+    fi
     local val="${line#*=}"
     if [[ ! "$val" =~ $re_plain && ! "$val" =~ $re_quoted ]]; then
-      echo "Error: unsafe or unsupported value in line: ${line%%=*}" >&2
+      echo "Error: unsafe or unsupported value in line: $cfg_name" >&2
       return 1
     fi
   done < "$source_file"
 
-  cp "$source_file" "$CONFIG_FILE"
-  chmod 600 "$CONFIG_FILE" 2>/dev/null || true
+  local tmp_cfg
+  tmp_cfg=$(mktemp "$CONFIG_DIR/.import.XXXXXX")
+  chmod 600 "$tmp_cfg" 2>/dev/null || true
+  cp "$source_file" "$tmp_cfg"
+  mv -f "$tmp_cfg" "$CONFIG_FILE"
   load_config
   save_config
   if is_running; then

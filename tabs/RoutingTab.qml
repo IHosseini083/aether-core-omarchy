@@ -181,6 +181,19 @@ Column {
         fontFamily: root.fontFamily
       }
 
+      Comp.StatusBadge {
+        visible: root.isTorOrPsiphon
+        text: service.zeptunCgroupIsolation
+          ? root.strings.t("routing.cgroupActive")
+          : (service.aetherInCgroup ? root.strings.t("routing.cgroupReady") : root.strings.t("routing.cgroupInactive"))
+        status: service.zeptunCgroupIsolation ? "ok" : (service.aetherInCgroup ? "muted" : "warn")
+        foreground: root.foreground
+        accent: root.accent
+        warningColor: root.warningColor
+        urgent: root.urgent
+        fontFamily: root.fontFamily
+      }
+
       Item { Layout.fillWidth: true }
     }
 
@@ -262,11 +275,11 @@ Column {
     }
   }
 
-  // Tor / Psiphon routing notice with atomic 1-click safe-defaults fix
+  // Tor / Psiphon routing status & 1-click TCP-only defaults
   Comp.SectionCard {
     visible: service.zeptunAvailable && root.isTorOrPsiphon
     width: parent.width
-    tone: "warning"
+    tone: service.zeptunCgroupIsolation ? "accent" : "warning"
     foreground: root.foreground
     accent: root.accent
     warningColor: root.warningColor
@@ -275,24 +288,29 @@ Column {
     Text {
       width: parent.width
       textFormat: Text.PlainText
-      text: root.strings.t("routing.torPsiphonTitle")
+      text: service.zeptunCgroupIsolation
+        ? root.strings.t("routing.torPsiphonIsolatedTitle")
+        : root.strings.t("routing.torPsiphonTitle")
       font.family: root.fontFamily
       font.pixelSize: Style.font.body
       font.bold: true
-      color: root.warningColor
+      color: service.zeptunCgroupIsolation ? root.accent : root.warningColor
     }
 
     Text {
       width: parent.width
       textFormat: Text.PlainText
       wrapMode: Text.WordWrap
-      text: root.strings.t("routing.torPsiphonBody")
+      text: service.zeptunCgroupIsolation
+        ? root.strings.t("routing.torPsiphonIsolatedBody")
+        : root.strings.t("routing.torPsiphonBody")
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption
       color: root.foreground
     }
 
     Button {
+      visible: service.sysrouteEgressKind === "tor" || service.sysrouteEgressKind === "psiphon"
       bordered: true
       text: root.strings.t("routing.applySafeDefaults")
       enabled: !service.actionInProgress
@@ -301,7 +319,7 @@ Column {
       fontFamily: root.fontFamily
       onClicked: service.setMany({
         sysroute_fake_ip: "1",
-        sysroute_udp_mode: "tcp"
+        sysroute_udp_mode: "off"
       }, "Applying Tor/Psiphon routing defaults…")
     }
   }

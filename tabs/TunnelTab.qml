@@ -19,6 +19,7 @@ Column {
 
   signal openRoutingTab()
   signal openDoctorView()
+  signal openZeroTrustSetup()
 
   property bool customExitExpanded: false
 
@@ -66,6 +67,15 @@ Column {
       }
 
       Item { Layout.fillWidth: true }
+
+      Comp.StatusBadge {
+        visible: service.team !== "" && service.teamEnrolled
+        text: "ZT · " + service.team
+        status: "accent"
+        foreground: root.foreground
+        accent: root.accent
+        fontFamily: root.fontFamily
+      }
 
       Comp.StatusBadge {
         visible: service.connected && service.latency > 0
@@ -158,6 +168,61 @@ Column {
         foreground: root.foreground
         accent: root.accent
         fontFamily: root.fontFamily
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------
+  // 1b. Zero Trust Setup Required Notice
+  // ---------------------------------------------------------------
+  Comp.SectionCard {
+    visible: service.installed && service.team !== "" && !service.teamEnrolled
+      && service.enrollState !== "awaiting_code" && service.enrollState !== "verifying"
+    width: parent.width
+    tone: "warning"
+    cardPadding: Style.space(10)
+    foreground: root.foreground
+    accent: root.accent
+    warningColor: root.warningColor
+    urgent: root.urgent
+
+    RowLayout {
+      width: parent.width
+      spacing: Style.space(8)
+
+      Column {
+        Layout.fillWidth: true
+        spacing: Style.space(2)
+
+        Text {
+          width: parent.width
+          textFormat: Text.PlainText
+          text: root.strings.t("zerotrust.setupNeededTitle").arg(service.team)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          font.bold: true
+          color: root.warningColor
+          elide: Text.ElideRight
+        }
+
+        Text {
+          width: parent.width
+          textFormat: Text.PlainText
+          wrapMode: Text.WordWrap
+          text: root.strings.t("zerotrust.setupNeededBody")
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          color: root.foreground
+        }
+      }
+
+      Button {
+        bordered: true
+        text: root.strings.t("zerotrust.enrollNow")
+        foreground: root.foreground
+        accent: root.accent
+        fontFamily: root.fontFamily
+        onClicked: root.openZeroTrustSetup()
       }
     }
   }

@@ -66,62 +66,59 @@ To route all system traffic into `zeptun0` without causing an infinite network l
 
 ---
 
-## Tor & Psiphon TUN Limitations
+## Tor & Psiphon TUN Routing (Zero-Loopback Cgroup v2 Architecture)
 
-When using multi-hop circumvention protocols (`protocol=tor`, `protocol=psiphon`, or egress targeting Tor/Psiphon), two critical networking constraints arise.
+When using multi-hop or standalone Tor/Psiphon protocols (`tor`, `tor-only`, `tor-reverse`, `psiphon`, `psiphon-only`, `psiphon-reverse`), two networking constraints must be handled cleanly.
 
-### 1. The Child Process Loopback Problem
+### 1. Eliminating Child Process Loopback via Cgroup v2 + `nftables`
 
-#### Problem
-Aether spawns helper binaries for multi-hop circumvention:
-- Tor pluggable transports (`lyrebird`, `obfs4proxy`, `snowflake-client`)
+#### Why `SO_MARK` Alone Is Not Enough
+Aether spawns child helper binaries and embedded transports:
+- Tor pluggable transports (`lyrebird`, `obfs4proxy`, `snowflake-client`) and in-process Arti sockets
 - Psiphon core daemon (`psiphon-tunnel-core`)
 
-Under Linux, socket options like `SO_MARK` are socket-specific and are **not** inherited by child processes across `execve()` calls. As a result, the outbound TCP/UDP connections opened by `psiphon-tunnel-core` or `lyrebird` do not carry `fwmark 0xff`.
+Under Linux, socket options like `SO_MARK` are socket-specific and are **not** inherited by child processes across `execve()`. Static IP exclusions (`exclude = [...]`) also break as soon as Tor rotates guards/circuits or Psiphon switches CDN/OSSH servers.
 
-When system routing is active, the Linux kernel sees these unmarked helper sockets as normal user traffic and routes them straight into `zeptun0`. This creates an immediate routing loop:
-1. Helper tries to reach external bridge or CDN fronting server.
-2. Kernel routes helper packet into `zeptun0`.
-3. Zeptun forwards packet to Aether SOCKS5.
-4. Aether asks helper to establish the connection.
-5. The connection stalls, times out, or crashes with loopback saturation.
+#### How the Plugin Solves It Automatically
+1. **Unified Cgroup v2 Containment (`aether.slice`)**:
+   - `bin/aether-ctl start` launches Aether inside a dedicated unprivileged systemd user slice via `systemd-run --user --scope --slice=aether.slice` (and `systemd/aether.service` sets `Slice=aether.slice`).
+   - Every child helper spawned by Aether (`psiphon-tunnel-core`, `lyrebird`, `obfs4proxy`, `snowflake-client`) automatically inherits `aether.slice` and cannot escape it.
+2. **Isolated `nftables` Cgroup Marking & Source-IP Masquerade**:
+   - When system routing starts on any Tor or Psiphon protocol, `bin/aether-ctl` installs an isolated table `inet omarchy_aether_cgroup`:
+     ```nft
+     table inet omarchy_aether_cgroup {
+       chain output {
+         type route hook output priority mangle; policy accept;
+         socket cgroupv2 level <N> "<user_slice>/aether.slice" oifname != "lo" meta mark set 0xff
+       }
+       chain postrouting {
+         type nat hook postrouting priority srcnat; policy accept;
+         meta mark 0xff oifname != "lo" oifname != "zeptun0" ip saddr 172.19.0.0/30 masquerade
+         meta mark 0xff oifname != "lo" oifname != "zeptun0" ip6 saddr fdfe:dcba:9876::/126 masquerade
+       }
+     }
+     ```
+   - `type route` triggers an immediate kernel reroute lookup after setting `fwmark 0xff`, sending every non-loopback packet from Aether and all its helpers straight to the `main` routing table — bypassing `zeptun0` even for newly opened sockets and dynamically rotated relay/CDN IPs.
+   - `postrouting masquerade` rewrites the source IP for any helper socket that initially bound `172.19.0.1` (`zeptun0`) before `output` rerouted it out the physical interface (`wlan0` / `eth0`).
+   - Loopback traffic (`127.0.0.1:1819` / `1820` / `1821`) is untouched (`oifname != "lo"`), so chained modes (`tor`, `psiphon`, `tor-reverse`, `psiphon-reverse`) work seamlessly.
+   - Teardown removes only `table inet omarchy_aether_cgroup` without touching any other firewall rules.
+   - On reverse modes (`tor-reverse`, `psiphon-reverse`), the outer Tor/Psiphon hop bypasses `zeptun0` via `aether.slice`, while the inner WARP egress on `127.0.0.1:1819` retains full TCP + UDP support.
 
-#### Mitigation Strategies
-- **UID / Group Exclusion (Recommended)**: Run helper daemons or specific system users under an excluded Linux UID. In `Panel.qml` (Routing tab) or `bin/aether-ctl`:
-  ```sh
-  bin/aether-ctl set sysroute_exclude_uids "1001"
-  ```
-  Zeptun adds an `ip rule` matching the UID to bypass the TUN device entirely.
-- **Subnet Exclusion**: If upstream bridges or CDN IPs are static, exclude their CIDR blocks:
-  ```sh
-  bin/aether-ctl set sysroute_exclude "198.51.100.0/24,203.0.113.0/24"
-  ```
-- **Panel 1-Click Fix**: The UI detects Tor or Psiphon egress and displays a warning card with an automated mitigation button.
+#### Additional Fallback Options
+- **UID Exclusion (`sysroute_exclude_uids`)**: Still supported for custom multi-user setups.
+- **Static Subnet Exclusion (`sysroute_exclude`)**: Still supported for LAN/corporate subnets or static bridges.
 
 ---
 
-### 2. UDP ASSOCIATE Incompatibility
+### 2. UDP ASSOCIATE & DNS on Tor / Psiphon Egress
 
-#### Problem
-Standard SOCKS5 supports UDP datagram relay through the `UDP ASSOCIATE` command (RFC 1928). However:
-- **Tor SOCKS5 proxy** does not support `UDP ASSOCIATE` by design. Tor is strictly an onion-routed TCP circuit network.
-- **Psiphon SOCKS5 core** does not implement `UDP ASSOCIATE` over its tunneled proxy endpoints.
+#### Constraint
+- **Tor SOCKS5** (`tor`, `tor-only`) and **Psiphon SOCKS5** (`psiphon`, `psiphon-only`) only support TCP `CONNECT` (no RFC 1928 `UDP ASSOCIATE`).
+- Native UDP traffic (QUIC/HTTP3, VoIP, UDP DNS) cannot traverse a TCP-only SOCKS5 endpoint.
 
-When system routing runs over Tor or Psiphon, any native UDP traffic directed into `zeptun0` fails:
-- Native DNS queries to external UDP port 53 are dropped or refused.
-- QUIC and HTTP/3 web connections stall and fail.
-- UDP voice (Discord, VoIP), gaming, and torrent traffic cannot establish connections.
-
-#### Mitigation Configuration
-To achieve seamless browsing across Tor or Psiphon with Zeptun active, apply the following two configuration rules:
-
-1. **Enable Fake-IP (`sysroute_fake_ip=1`)**:
-   - Zeptun maps domain names to synthetic IP addresses (`198.18.0.0/15`).
-   - When an application connects to a Fake-IP address, Zeptun extracts the original hostname and asks the SOCKS5 proxy to dial the target domain using standard TCP `CONNECT`.
-   - Local UDP DNS queries are completely eliminated.
-
-2. **Set UDP Mode to TCP (`sysroute_udp_mode=tcp`)**:
-   - Zeptun encapsulates outgoing UDP datagrams into TCP SOCKS5 streams or discards unresolvable UDP gracefully rather than hanging the network stack.
-
-3. **Browser HTTP/3 (QUIC) Adjustment**:
-   - When routing system-wide through Tor or Psiphon, disable QUIC in the web browser (e.g. `chrome://flags/#enable-quic` -> Disabled, or Firefox `network.http.http3.enable` -> `false`). This forces all web requests onto TCP-based HTTP/2 and HTTP/1.1, preventing connection hangs.
+#### Automatic Mitigation in Zeptun Config
+When `egress_kind` is `tor` or `psiphon`, `zeptun_write_conf` automatically applies:
+1. **`[handler.socks5] udp = false`**: Disables SOCKS5 UDP ASSOCIATE cleanly instead of stalling UDP flows.
+2. **`[dns] fake_ip = true`** (unless `sysroute_dns_mode=off`): Zeptun answers DNS queries locally with Fake-IPs (`198.18.0.0/15`) and sends target hostnames over SOCKS5 TCP `CONNECT`, preventing both UDP DNS failures and local DNS leaks.
+3. **Browser HTTP/3 (QUIC) Tip**: If a website stalls on QUIC over Tor/Psiphon egress, disable HTTP/3 in your browser (`chrome://flags/#enable-quic` or Firefox `network.http.http3.enable = false`) so traffic uses TCP HTTP/2 immediately.
+4. **Domain-Fronted Helper Bootstrap Note**: When using `fake_ip = true` with `systemd-resolved`, Aether establishes its Tor/Psiphon tunnel before `zeptun0` activates; for long-running sessions with domain-based Snowflake/CDN bridges, prefer IP-based bridges (`--psiphon-cdn-ips`) or WARP-chained modes (`tor` / `psiphon`).

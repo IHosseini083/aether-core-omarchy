@@ -126,7 +126,7 @@ get_running_pid() {
   fi
 
   local pids p
-  pids=$(pgrep -f "aether.*(--masque|--wg|--gool|--mim|--tor|--psiphon)" 2>/dev/null || true)
+  pids=$(pgrep -u "$(id -u)" -f "aether.*(--masque|--wg|--gool|--mim|--tor|--psiphon)" 2>/dev/null || true)
   if [[ -n "$pids" ]]; then
     while IFS= read -r p; do
       if is_aether_pid "$p"; then
@@ -150,7 +150,7 @@ probe_trace() {
   [[ "$addr" == *:* ]] || addr="127.0.0.1:${addr}"
   local start_time end_time elapsed_ms trace
   start_time=$(date +%s%N)
-  trace=$(curl -s --connect-timeout 2 -m 3 -x "socks5h://${addr}" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
+  trace=$(curl -s --connect-timeout 2 -m 3 --max-filesize 65536 -x "socks5h://${addr}" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
   end_time=$(date +%s%N)
 
   if [[ -z "$trace" || "$trace" != *"warp="* ]]; then
@@ -249,70 +249,103 @@ probe_status_connection() {
     fi
   fi
 
-  {
-    printf 'proto=%s\n' "$PROTOCOL"
-    printf 'connected=%s\n' "$PROBE_CONNECTED"
-    printf 'ip=%s\n' "$PROBE_IP"
-    printf 'colo=%s\n' "$PROBE_COLO"
-    printf 'loc=%s\n' "$PROBE_LOC"
-    printf 'warp=%s\n' "$PROBE_WARP"
-    printf 'latency_ms=%s\n' "$PROBE_LATENCY"
-  } > "$TRACE_CACHE_FILE"
+  local tmp_trace
+  tmp_trace=$(mktemp "$RUN_DIR/.trace.cache.XXXXXX" 2>/dev/null || true)
+  if [[ -n "$tmp_trace" ]]; then
+    {
+      printf 'proto=%s\n' "$PROTOCOL"
+      printf 'connected=%s\n' "$PROBE_CONNECTED"
+      printf 'ip=%s\n' "$PROBE_IP"
+      printf 'colo=%s\n' "$PROBE_COLO"
+      printf 'loc=%s\n' "$PROBE_LOC"
+      printf 'warp=%s\n' "$PROBE_WARP"
+      printf 'latency_ms=%s\n' "$PROBE_LATENCY"
+    } > "$tmp_trace"
+    mv -f "$tmp_trace" "$TRACE_CACHE_FILE" 2>/dev/null || rm -f "$tmp_trace"
+  fi
 }
 
 build_args() {
   local bin="$1"
   local args=()
+  local uses_masque=0 uses_wg=0
 
   case "$PROTOCOL" in
     masque)
       args+=("--masque")
-      if [[ "$H2" == "1" ]]; then
-        args+=("--h2")
-        [[ -n "$H2_PEER" ]] && args+=("--h2-peer" "$H2_PEER")
-      else
-        [[ "$NO_QUIC_V2" == "1" ]] && args+=("--no-quic-v2")
-      fi
-      if [[ -n "$ECH" && "$ECH" != "off" ]]; then
-        args+=("--ech" "$ECH")
-        [[ -n "$ECH_DNS" ]] && args+=("--ech-dns" "$ECH_DNS")
-        [[ -n "$ECH_DOMAIN" ]] && args+=("--ech-domain" "$ECH_DOMAIN")
-      fi
-      [[ -n "$VALIDATE_SECS" ]] && args+=("--validate-secs" "$VALIDATE_SECS")
-      [[ -n "$STARTUP_SECS" ]] && args+=("--startup-secs" "$STARTUP_SECS")
-      [[ -n "$RECONNECT_SECS" ]] && args+=("--reconnect-secs" "$RECONNECT_SECS")
+      uses_masque=1
       ;;
     wg)
       args+=("--wg")
-      [[ -n "$KEEPALIVE" && "$KEEPALIVE" != "5" ]] && args+=("--keepalive" "$KEEPALIVE")
+      uses_wg=1
       [[ -n "$WG_PEER" ]] && args+=("--wg-peer" "$WG_PEER")
       [[ "$NO_PROFILE_RETRY" == "1" ]] && args+=("--no-profile-retry")
       ;;
     gool)
       args+=("--gool")
+      uses_masque=1
+      uses_wg=1
       [[ -n "$GOOL_PEER" ]] && args+=("--gool-peer" "$GOOL_PEER")
       [[ -n "$WIW_OUTER" ]] && args+=("--wiw-outer" "$WIW_OUTER")
       [[ -n "$WIW_INNER" ]] && args+=("--wiw-inner" "$WIW_INNER")
       ;;
     gool-classic)
       args+=("--gool-classic")
+      uses_wg=1
       [[ -n "$WIW_OUTER" ]] && args+=("--wiw-outer" "$WIW_OUTER")
       [[ -n "$WIW_INNER" ]] && args+=("--wiw-inner" "$WIW_INNER")
       ;;
     mim)
       args+=("--mim")
-      [[ "$H2" == "1" ]] && args+=("--h2")
+      uses_masque=1
       [[ -n "$MIM_OUTER" ]] && args+=("--mim-outer" "$MIM_OUTER")
       [[ -n "$MIM_INNER" ]] && args+=("--mim-inner" "$MIM_INNER")
       ;;
-    tor)             args+=("--masque" "--tor") ;;
+    tor)
+      args+=("--masque" "--tor")
+      uses_masque=1
+      ;;
     tor-reverse)     args+=("--tor-reverse") ;;
     tor-only)        args+=("--tor-only") ;;
-    psiphon)         args+=("--masque" "--psiphon") ;;
+    psiphon)
+      args+=("--masque" "--psiphon")
+      uses_masque=1
+      ;;
     psiphon-reverse) args+=("--psiphon-reverse") ;;
     psiphon-only)    args+=("--psiphon-only") ;;
-    *)               args+=("--masque") ;;
+    *)
+      args+=("--masque")
+      uses_masque=1
+      ;;
   esac
+
+  # MASQUE transport options apply to every MASQUE-backed carrier (masque, gool,
+  # mim, tor, psiphon).
+  if (( uses_masque == 1 )); then
+    if [[ "$H2" == "1" ]]; then
+      args+=("--h2")
+      [[ -n "$H2_PEER" ]] && args+=("--h2-peer" "$H2_PEER")
+    else
+      [[ "$NO_QUIC_V2" == "1" ]] && args+=("--no-quic-v2")
+    fi
+    [[ -n "$STARTUP_SECS" ]] && args+=("--startup-secs" "$STARTUP_SECS")
+  fi
+
+  if (( uses_wg == 1 )); then
+    [[ -n "$KEEPALIVE" && "$KEEPALIVE" != "5" ]] && args+=("--keepalive" "$KEEPALIVE")
+  fi
+
+  if (( uses_masque == 1 || uses_wg == 1 )); then
+    [[ -n "$VALIDATE_SECS" ]] && args+=("--validate-secs" "$VALIDATE_SECS")
+    [[ -n "$RECONNECT_SECS" ]] && args+=("--reconnect-secs" "$RECONNECT_SECS")
+  fi
+
+  # ECH applies to both MASQUE handshakes and WARP API calls across all transports.
+  if [[ -n "$ECH" && "$ECH" != "off" ]]; then
+    args+=("--ech" "$ECH")
+    [[ -n "$ECH_DNS" ]] && args+=("--ech-dns" "$ECH_DNS")
+    [[ -n "$ECH_DOMAIN" ]] && args+=("--ech-domain" "$ECH_DOMAIN")
+  fi
 
   [[ -n "$SCAN" ]] && args+=("--scan" "$SCAN")
   [[ -n "$NOIZE" ]] && args+=("--noize" "$NOIZE")
@@ -344,11 +377,25 @@ build_args() {
     elif [[ "$TOR_BRIDGES" == "off" ]]; then
       args+=("--no-tor-bridges")
     fi
-    [[ -n "$TOR_BRIDGE" ]] && args+=("--tor-bridge" "$TOR_BRIDGE")
+    if [[ -n "$TOR_BRIDGE" ]]; then
+      local br_line
+      while IFS= read -r br_line; do
+        br_line="${br_line#"${br_line%%[![:space:]]*}"}"
+        br_line="${br_line%"${br_line##*[![:space:]]}"}"
+        [[ -n "$br_line" ]] && args+=("--tor-bridge" "$br_line")
+      done < <(printf '%s\n' "$TOR_BRIDGE" | tr ';' '\n')
+    fi
     [[ -n "$TOR_BRIDGE_FILE" ]] && args+=("--tor-bridge-file" "$TOR_BRIDGE_FILE")
     [[ -n "$TOR_RELAYS" ]] && args+=("--tor-relays" "$TOR_RELAYS")
     [[ -n "$TOR_RELAY_PORTS" ]] && args+=("--tor-relay-ports" "$TOR_RELAY_PORTS")
-    [[ -n "$TOR_PT" ]] && args+=("--tor-pt" "$TOR_PT")
+    if [[ -n "$TOR_PT" ]]; then
+      local pt_entry
+      while IFS= read -r pt_entry; do
+        pt_entry="${pt_entry#"${pt_entry%%[![:space:]]*}"}"
+        pt_entry="${pt_entry%"${pt_entry##*[![:space:]]}"}"
+        [[ -n "$pt_entry" ]] && args+=("--tor-pt" "$pt_entry")
+      done < <(printf '%s\n' "$TOR_PT" | tr ';' '\n')
+    fi
     [[ -n "$TOR_PT_DIR" ]] && args+=("--tor-pt-dir" "$TOR_PT_DIR")
   fi
 
@@ -422,9 +469,11 @@ build_args() {
   [[ -n "$LOG_LEVEL" ]] && args+=("--log-level" "$LOG_LEVEL")
 
   if [[ -n "$EXTRA_ARGS" ]]; then
-    # shellcheck disable=SC2206
-    local extra=($EXTRA_ARGS)
-    args+=("${extra[@]}")
+    local -a extra=()
+    set -f
+    read -r -a extra <<< "$EXTRA_ARGS"
+    set +f
+    (( ${#extra[@]} > 0 )) && args+=("${extra[@]}")
   fi
 
   printf '%s\n' "${args[@]}"
@@ -446,10 +495,293 @@ setup_core_env() {
   fi
 }
 
+AETHER_CGROUP_SLICE="aether.slice"
+
+can_use_systemd_user_scope() {
+  [[ "${AETHER_DISABLE_CGROUP_SCOPE:-0}" != "1" ]] || return 1
+  command -v systemd-run &>/dev/null || return 1
+  command -v systemctl &>/dev/null || return 1
+  [[ -d /sys/fs/cgroup ]] || return 1
+  local state
+  state=$(systemctl --user is-system-running 2>/dev/null || true)
+  [[ "$state" == "running" || "$state" == "degraded" || "$state" == "starting" ]]
+}
+
+# Parse /proc/<pid>/cgroup content and extract "<level> <relative_path>" for
+# the aether.slice ancestor in unified cgroup v2 hierarchy.
+parse_aether_cgroup_slice() {
+  local content="${1:-}"
+  local line path slice_path level
+  while IFS= read -r line; do
+    [[ "$line" == 0::* ]] || continue
+    path="${line#0::}"
+    path="${path#/}"
+    [[ -n "$path" ]] || continue
+    if [[ "$path" == *"/${AETHER_CGROUP_SLICE}"/* ]]; then
+      slice_path="${path%%"/${AETHER_CGROUP_SLICE}"/*}/${AETHER_CGROUP_SLICE}"
+    elif [[ "$path" == *"/${AETHER_CGROUP_SLICE}" ]]; then
+      slice_path="$path"
+    elif [[ "$path" == "${AETHER_CGROUP_SLICE}" || "$path" == "${AETHER_CGROUP_SLICE}"/* ]]; then
+      slice_path="$AETHER_CGROUP_SLICE"
+    else
+      continue
+    fi
+    [[ "$slice_path" =~ ^[A-Za-z0-9._/@:-]+$ ]] || return 1
+    local IFS='/'
+    local -a parts=()
+    read -r -a parts <<< "$slice_path"
+    level="${#parts[@]}"
+    (( level >= 1 )) || return 1
+    printf '%s %s\n' "$level" "$slice_path"
+    return 0
+  done <<< "$content"
+  return 1
+}
+
+aether_cgroup_slice_info() {
+  local pid="${1:-}"
+  [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cgroup" ]] || return 1
+  local content
+  content=$(cat "/proc/$pid/cgroup" 2>/dev/null || true)
+  [[ -n "$content" ]] || return 1
+  parse_aether_cgroup_slice "$content"
+}
+
+# List enrolled Zero Trust teams by scanning $RUN_DIR/aether-team-*.toml
+# (matching Aether's enrolled_teams() convention).
+list_enrolled_teams() {
+  local f base team
+  local -a teams=()
+  for f in "$RUN_DIR"/aether-team-*.toml; do
+    [[ -s "$f" ]] || continue
+    base="${f##*/}"
+    team="${base#aether-team-}"
+    team="${team%.toml}"
+    [[ -n "$team" ]] || continue
+    case "$team" in
+      *-secondary|*-lastconn|*-gool) continue ;;
+    esac
+    teams+=("$team")
+  done
+  if (( ${#teams[@]} > 0 )); then
+    printf '%s\n' "${teams[@]}" | sort -u
+  fi
+}
+
+is_team_enrolled() {
+  local raw="${1:-}" norm
+  norm=$(normalize_team_name "$raw" 2>/dev/null) || return 1
+  [[ -s "$RUN_DIR/aether-team-${norm}.toml" ]]
+}
+
+cmd_teams() {
+  list_enrolled_teams
+}
+
+# Interactive / pipe-friendly Zero Trust device enrollment using Aether's
+# `--register masque` flow (handles email OTP via stdin/stdout marker, browser
+# JWT token, or headless service token).
+cmd_enroll() {
+  local req_team="$TEAM"
+  local method=""
+  local email="$ACCESS_EMAIL"
+  local token="${AETHER_ENROLL_TOKEN:-$ACCESS_TOKEN}"
+  local client_id="${AETHER_ENROLL_CLIENT_ID:-$ACCESS_ID}"
+  local client_secret="${AETHER_ENROLL_SECRET:-$ACCESS_SECRET}"
+  local force=0
+  local explicit_token=0 explicit_service=0 explicit_email=0
+
+  while (( $# > 0 )); do
+    case "$1" in
+      --team)          req_team="${2:-}"; shift 2 ;;
+      --method)        method="${2:-}"; shift 2 ;;
+      --email)         email="${2:-}"; explicit_email=1; shift 2 ;;
+      --token)         token="${2:-}"; explicit_token=1; shift 2 ;;
+      --client-id)     client_id="${2:-}"; explicit_service=1; shift 2 ;;
+      --client-secret) client_secret="${2:-}"; explicit_service=1; shift 2 ;;
+      --force)         force=1; shift ;;
+      *)
+        echo "Unknown enroll option: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+  [[ -n "${AETHER_ENROLL_TOKEN:-}" ]] && explicit_token=1
+  [[ -n "${AETHER_ENROLL_SECRET:-}" ]] && explicit_service=1
+
+  local norm_team
+  if ! norm_team=$(normalize_team_name "$req_team"); then
+    echo "Error: a valid Zero Trust team name is required (e.g. my-org from my-org.cloudflareaccess.com)." >&2
+    return 1
+  fi
+
+  local bin
+  bin=$(detect_aether_bin) || {
+    echo "Aether core not found. Download core or specify custom binary path." >&2
+    return 1
+  }
+
+  local team_file="$RUN_DIR/aether-team-${norm_team}.toml"
+  if (( force == 1 )); then
+    rm -f "$team_file" \
+      "$RUN_DIR/aether-team-${norm_team}-secondary.toml" \
+      "$RUN_DIR/aether-team-${norm_team}-gool.toml" \
+      "$RUN_DIR/aether-team-${norm_team}-lastconn.toml" 2>/dev/null || true
+  elif [[ -s "$team_file" ]]; then
+    _select_enrolled_team() {
+      load_config
+      TEAM="$norm_team"
+      save_config
+    }
+    with_lock ctl _select_enrolled_team
+    echo "Zero Trust team '${norm_team}' is already enrolled."
+    return 0
+  fi
+
+  # Infer method if not specified explicitly
+  if [[ -z "$method" ]]; then
+    if [[ -n "$token" ]]; then
+      method="token"
+    elif [[ -n "$client_id" && -n "$client_secret" ]]; then
+      method="service"
+    elif [[ -n "$email" ]]; then
+      method="email"
+    else
+      echo "Error: specify an enrollment method (--email, --token, or --client-id + --client-secret)." >&2
+      return 1
+    fi
+  fi
+
+  unset AETHER_ACCESS_TOKEN AETHER_ACCESS_CLIENT_ID AETHER_ACCESS_CLIENT_SECRET AETHER_ACCESS_EMAIL 2>/dev/null || true
+  case "$method" in
+    email)
+      if [[ -z "$email" || "$email" != *@*.* ]]; then
+        echo "Error: a valid work email address is required for one-time code sign-in." >&2
+        return 1
+      fi
+      export AETHER_ACCESS_EMAIL="$email"
+      ;;
+    token)
+      if [[ -z "$token" ]]; then
+        echo "Error: paste the JWT token obtained from https://${norm_team}.cloudflareaccess.com/warp." >&2
+        return 1
+      fi
+      export AETHER_ACCESS_TOKEN="$token"
+      ;;
+    service)
+      if [[ -z "$client_id" || -z "$client_secret" ]]; then
+        echo "Error: both Client ID and Client Secret are required for service token enrollment." >&2
+        return 1
+      fi
+      export AETHER_ACCESS_CLIENT_ID="$client_id"
+      export AETHER_ACCESS_CLIENT_SECRET="$client_secret"
+      ;;
+    *)
+      echo "Error: unknown enrollment method '$method' (use email, token, or service)." >&2
+      return 1
+      ;;
+  esac
+
+  if [[ "$TLS_VERIFY" == "0" ]]; then
+    export AETHER_TLS_VERIFY="0"
+  elif [[ "$TLS_VERIFY" == "1" ]]; then
+    export AETHER_TLS_VERIFY="1"
+  else
+    unset AETHER_TLS_VERIFY 2>/dev/null || true
+  fi
+
+  local -a enroll_args=("--team" "$norm_team" "--register" "masque")
+  [[ "$PROTOCOL" == "tor-reverse" ]] && enroll_args+=("--tor-reverse")
+  [[ "$PROTOCOL" == "psiphon-reverse" ]] && enroll_args+=("--psiphon-reverse")
+  [[ -n "$UPSTREAM" ]] && enroll_args+=("--upstream" "$UPSTREAM")
+  [[ -n "$API_ADDRESS" ]] && enroll_args+=("--api-address" "$API_ADDRESS")
+  [[ -n "$API_HOST" ]] && enroll_args+=("--api-host" "$API_HOST")
+  [[ -n "$API_SNI" ]] && enroll_args+=("--api-sni" "$API_SNI")
+  if [[ -n "$ECH" && "$ECH" != "off" ]]; then
+    enroll_args+=("--ech" "$ECH")
+    [[ -n "$ECH_DNS" ]] && enroll_args+=("--ech-dns" "$ECH_DNS")
+    [[ -n "$ECH_DOMAIN" ]] && enroll_args+=("--ech-domain" "$ECH_DOMAIN")
+  fi
+  if [[ "$FRAGMENT" == "1" ]]; then
+    enroll_args+=("--fragment")
+    [[ -n "$FRAGMENT_SIZE" && "$FRAGMENT_SIZE" != "8-16" ]] && enroll_args+=("--fragment-size" "$FRAGMENT_SIZE")
+    [[ -n "$FRAGMENT_DELAY" && "$FRAGMENT_DELAY" != "2-10" ]] && enroll_args+=("--fragment-delay" "$FRAGMENT_DELAY")
+  fi
+  [[ "$TLS_VERIFY" == "1" ]] && enroll_args+=("--tls-verify")
+  [[ -n "$LOG_LEVEL" ]] && enroll_args+=("--log-level" "$LOG_LEVEL")
+
+  echo "[$(date -Iseconds)] [plugin] Enrolling Zero Trust team '$norm_team' via $method" >> "$LOG_FILE"
+
+  cd "$RUN_DIR"
+  local rc=0
+  "$bin" "${enroll_args[@]}" || rc=$?
+  if (( rc != 0 )); then
+    return "$rc"
+  fi
+
+  if [[ ! -s "$team_file" ]]; then
+    echo "Error: enrollment finished without creating ${team_file}." >&2
+    return 1
+  fi
+
+  # Reload latest config under lock and persist the enrolled team selection.
+  _persist_enrolled_team() {
+    load_config
+    TEAM="$norm_team"
+    if [[ "$method" == "email" && ( "$explicit_email" == "1" || -z "$ACCESS_EMAIL" ) ]]; then
+      ACCESS_EMAIL="$email"
+    elif [[ "$method" == "service" && "$explicit_service" == "1" ]]; then
+      ACCESS_ID="$client_id"
+      ACCESS_SECRET="$client_secret"
+    elif [[ "$method" == "token" && "$explicit_token" == "1" ]]; then
+      # Clear one-time enrolment JWT now that the permanent device identity is saved.
+      ACCESS_TOKEN=""
+    fi
+    save_config
+  }
+  with_lock ctl _persist_enrolled_team
+
+  echo "Enrolled into Zero Trust organization '${norm_team}'."
+  if is_running; then
+    with_lock ctl cmd_restart >/dev/null 2>&1 || true
+  fi
+}
+
+cmd_unenroll() {
+  local req_team="${1:-$TEAM}"
+  local norm_team
+  if ! norm_team=$(normalize_team_name "$req_team"); then
+    echo "Error: specify a valid Zero Trust team name to remove." >&2
+    return 1
+  fi
+
+  rm -f \
+    "$RUN_DIR/aether-team-${norm_team}.toml" \
+    "$RUN_DIR/aether-team-${norm_team}-secondary.toml" \
+    "$RUN_DIR/aether-team-${norm_team}-gool.toml" \
+    "$RUN_DIR/aether-team-${norm_team}-lastconn.toml" 2>/dev/null || true
+
+  if [[ "$TEAM" == "$norm_team" ]]; then
+    TEAM=""
+    save_config
+    if is_running; then
+      cmd_restart >/dev/null 2>&1 || true
+    fi
+  fi
+  echo "Removed Zero Trust enrollment for '${norm_team}'."
+}
+
 cmd_start() {
   if is_running; then
     echo "Aether is already running."
     return 0
+  fi
+
+  if [[ -n "$TEAM" ]] && ! is_team_enrolled "$TEAM"; then
+    if [[ -z "$ACCESS_TOKEN" && ( -z "$ACCESS_ID" || -z "$ACCESS_SECRET" ) ]]; then
+      echo "Zero Trust team '${TEAM}' is not enrolled yet. Open Settings → Zero Trust to complete email code sign-in (or run: aether-ctl enroll)." >&2
+      return 1
+    fi
   fi
 
   local bin
@@ -466,7 +798,11 @@ cmd_start() {
 
   setup_core_env
   cd "$RUN_DIR"
-  setsid "$bin" "${ARGS[@]}" </dev/null >>"$LOG_FILE" 2>&1 &
+  if can_use_systemd_user_scope; then
+    setsid systemd-run --user --scope --slice="$AETHER_CGROUP_SLICE" --quiet -- "$bin" "${ARGS[@]}" </dev/null >>"$LOG_FILE" 2>&1 &
+  else
+    setsid "$bin" "${ARGS[@]}" </dev/null >>"$LOG_FILE" 2>&1 &
+  fi
   local pid=$!
   printf '%s\n%s\n' "$pid" "$bin" > "$PID_FILE"
   disown "$pid" 2>/dev/null || true
@@ -531,10 +867,14 @@ cmd_stop() {
 
   rm -f "$PID_FILE"
 
-  local rogue
-  rogue=$(pgrep -f "aether.*(--masque|--wg|--gool|--mim|--tor|--psiphon)" 2>/dev/null || true)
+  local rogue rpid
+  rogue=$(pgrep -u "$(id -u)" -f "aether.*(--masque|--wg|--gool|--mim|--tor|--psiphon)" 2>/dev/null || true)
   if [[ -n "$rogue" ]]; then
-    kill -KILL "$rogue" 2>/dev/null || true
+    while IFS= read -r rpid; do
+      if is_aether_pid "$rpid"; then
+        kill -KILL "$rpid" 2>/dev/null || true
+      fi
+    done <<< "$rogue"
   fi
 
   echo "Stopped Aether."
@@ -586,6 +926,8 @@ cmd_foreground() {
 cmd_logs() {
   local lines="${1:-100}"
   [[ "$lines" =~ ^[0-9]+$ ]] || lines=100
+  (( lines < 1 )) && lines=1
+  (( lines > 1000 )) && lines=1000
   if [[ -f "$LOG_FILE" ]]; then
     tail -n "$lines" "$LOG_FILE"
   else
@@ -679,6 +1021,19 @@ cmd_status() {
     cores_json="[ $(IFS=,; echo "${core_list[*]}") ]"
   fi
 
+  local teams_json="[]" team_enrolled="false"
+  local team_list=() t
+  while IFS= read -r t; do
+    [[ -n "$t" ]] || continue
+    team_list+=("\"$(json_escape "$t")\"")
+  done < <(list_enrolled_teams)
+  if (( ${#team_list[@]} > 0 )); then
+    teams_json="[ $(IFS=,; echo "${team_list[*]}") ]"
+  fi
+  if [[ -n "$TEAM" ]] && is_team_enrolled "$TEAM"; then
+    team_enrolled="true"
+  fi
+
   local zbin="" zcap="false" zpid="" zstate="$Z_STATE" zversion="" zupdate="false" zuptime=0
   zbin=$(zeptun_discover_bin_cached || true)
   [[ -n "$zbin" ]] && has_cap_net_admin "$zbin" && zcap="true"
@@ -699,11 +1054,24 @@ cmd_status() {
   fi
 
   local plug_version egress_kind egress_addr tor_psiphon_warning=""
+  local in_cgroup="false" cgroup_iso="false"
   plug_version=$(get_plugin_version)
   egress_kind=$(tun_egress_kind)
   egress_addr=$(tun_egress_addr)
-  if [[ "$SYSROUTE_ENABLED" == "1" && "$egress_kind" != "warp" ]]; then
-    tor_psiphon_warning="Tor/Psiphon egress carries TCP only. Pluggable transport helpers do not inherit SO_MARK across exec. Enable Fake-IP and TCP UDP mode to avoid loops."
+  if [[ -n "$pid" ]] && aether_cgroup_slice_info "$pid" >/dev/null 2>&1; then
+    in_cgroup="true"
+  fi
+  if [[ "$in_cgroup" == "true" ]] && zeptun_cgroup_mark_is_active "$pid"; then
+    cgroup_iso="true"
+  fi
+  if [[ "$SYSROUTE_ENABLED" == "1" ]] && protocol_uses_helpers; then
+    if [[ "$cgroup_iso" == "true" ]]; then
+      if [[ "$egress_kind" != "warp" ]]; then
+        tor_psiphon_warning="Cgroup v2 loopback isolation active for Aether and child helpers. Tor/Psiphon egress carries TCP only (Fake-IP DNS enabled)."
+      fi
+    else
+      tor_psiphon_warning="Tor/Psiphon child helpers do not inherit SO_MARK across exec. Restart system routing to apply cgroup v2 loopback isolation."
+    fi
   fi
 
   # Emit JSON cleanly: runtime fields + all config specs from registry.
@@ -735,6 +1103,8 @@ cmd_status() {
   printf '  "has_access_id": %s,\n' "$( [[ -n "$ACCESS_ID" ]] && echo true || echo false )"
   printf '  "has_access_secret": %s,\n' "$( [[ -n "$ACCESS_SECRET" ]] && echo true || echo false )"
   printf '  "has_access_token": %s,\n' "$( [[ -n "$ACCESS_TOKEN" ]] && echo true || echo false )"
+  printf '  "team_enrolled": %s,\n' "$team_enrolled"
+  printf '  "enrolled_teams": %s,\n' "$teams_json"
   printf '  "zeptun_state": %s,\n' "$(json_str "$zstate")"
   printf '  "zeptun_available": %s,\n' "$( [[ -n "$zbin" ]] && echo true || echo false )"
   printf '  "zeptun_binary": %s,\n' "$(json_str "$zbin")"
@@ -747,6 +1117,8 @@ cmd_status() {
   printf '  "zeptun_retries": %s,\n' "$(json_num "$Z_RETRIES" 0)"
   printf '  "zeptun_uptime_s": %s,\n' "$(json_num "$zuptime" 0)"
   printf '  "zeptun_error": %s,\n' "$(json_str "$Z_ERR")"
+  printf '  "aether_in_cgroup": %s,\n' "$in_cgroup"
+  printf '  "zeptun_cgroup_isolation": %s,\n' "$cgroup_iso"
   printf '  "sysroute_egress": %s,\n' "$(json_str "$egress_addr")"
   printf '  "sysroute_egress_kind": %s,\n' "$(json_str "$egress_kind")"
   printf '  "sysroute_tor_psiphon_warning": %s,\n' "$(json_str "$tor_psiphon_warning")"

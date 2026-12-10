@@ -85,6 +85,7 @@ Panel {
     else if (act === "removeZeptun") aether.removeZeptun(tgt)
     else if (act === "resetAll") aether.resetAllConfig()
     else if (act === "importConfig") aether.importConfig(tgt)
+    else if (act === "unenrollTeam") aether.unenrollZeroTrustTeam(tgt)
   }
 
   function switchTab(tabName) {
@@ -266,10 +267,121 @@ Panel {
             options: [
               { value: "controls", label: i18n.t("tab.tunnel") },
               { value: "routing",  label: i18n.t("tab.routing"),  dot: aether.zeptunUpdateAvailable },
-              { value: "settings", label: i18n.t("tab.settings"), dot: aether.coreUpdateAvailable },
+              { value: "settings", label: i18n.t("tab.settings"), dot: aether.coreUpdateAvailable || (aether.team !== "" && !aether.teamEnrolled) },
               { value: "logs",     label: i18n.t("tab.logs") }
             ]
             onSelected: function(v) { root.switchTab(v) }
+          }
+
+          // Global Zero Trust OTP Entry Banner (stays accessible even if user closed
+          // the popup to check email and reopened on another tab)
+          Comp.SectionCard {
+            visible: (aether.enrollState === "awaiting_code" || aether.enrollState === "verifying")
+              && !(root.currentTab === "settings" && root.initialSettingsCategory === "zerotrust")
+            width: parent.width
+            tone: "accent"
+            cardPadding: Style.space(10)
+            foreground: root.foreground
+            accent: root.accent
+            warningColor: root.warningColor
+            urgent: root.urgent
+
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: i18n.t("zerotrust.bannerTitle").arg(aether.enrollTeam)
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                font.bold: true
+                color: root.accent
+                elide: Text.ElideRight
+              }
+
+              Comp.StatusBadge {
+                visible: aether.enrollState === "awaiting_code" && aether.enrollSecondsLeft > 0
+                text: Model.formatDuration(aether.enrollSecondsLeft)
+                status: aether.enrollSecondsLeft < 60 ? "warn" : "accent"
+                foreground: root.foreground
+                accent: root.accent
+                warningColor: root.warningColor
+                urgent: root.urgent
+                fontFamily: root.fontFamily
+              }
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              wrapMode: Text.WordWrap
+              text: aether.enrollState === "verifying"
+                ? (aether.enrollMessage || i18n.t("zerotrust.enrolling"))
+                : i18n.t("zerotrust.codePrompt")
+                    .arg(aether.enrollEmail || "your email")
+                    .arg(aether.enrollAttempt > 0 ? aether.enrollAttempt : 1)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              color: root.foreground
+            }
+
+            Text {
+              visible: aether.enrollError !== ""
+              width: parent.width
+              textFormat: Text.PlainText
+              wrapMode: Text.WordWrap
+              text: aether.enrollError
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              color: root.urgent
+            }
+
+            RowLayout {
+              visible: aether.enrollState === "awaiting_code"
+              width: parent.width
+              spacing: Style.space(6)
+
+              TextField {
+                id: globalOtpField
+                Layout.fillWidth: true
+                placeholderText: i18n.t("zerotrust.codePlaceholder")
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                foreground: root.foreground
+                accent: root.accent
+                onAccepted: {
+                  aether.submitZeroTrustCode(text)
+                  text = ""
+                }
+              }
+
+              Button {
+                bordered: true
+                text: i18n.t("zerotrust.verifyCode")
+                enabled: globalOtpField.text.trim() !== ""
+                foreground: root.foreground
+                accent: root.accent
+                fontFamily: root.fontFamily
+                onClicked: {
+                  aether.submitZeroTrustCode(globalOtpField.text)
+                  globalOtpField.text = ""
+                }
+              }
+
+              Button {
+                bordered: true
+                text: i18n.t("zerotrust.cancel")
+                foreground: root.dim
+                accent: root.urgent
+                fontFamily: root.fontFamily
+                onClicked: {
+                  globalOtpField.text = ""
+                  aether.cancelZeroTrustEnroll()
+                }
+              }
+            }
           }
 
           // Missing Core Alert Banner
@@ -332,15 +444,34 @@ Panel {
             accent: root.accent
             urgent: root.urgent
 
-            Text {
+            RowLayout {
               width: parent.width
-              textFormat: Text.PlainText
-              text: aether.lastError !== "" ? aether.lastError : aether.actionStatus
-              color: aether.lastError !== "" ? root.urgent : root.accent
-              font.pixelSize: Style.font.caption
-              font.family: root.fontFamily
-              horizontalAlignment: Text.AlignHCenter
-              wrapMode: Text.WordWrap
+              spacing: Style.space(6)
+
+              Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: aether.lastError !== "" ? aether.lastError : aether.actionStatus
+                color: aether.lastError !== "" ? root.urgent : root.accent
+                font.pixelSize: Style.font.caption
+                font.family: root.fontFamily
+                horizontalAlignment: aether.lastError !== "" ? Text.AlignLeft : Text.AlignHCenter
+                wrapMode: Text.WordWrap
+              }
+
+              Button {
+                visible: aether.lastError !== ""
+                bordered: true
+                text: "×"
+                tooltipText: "Dismiss"
+                fontSize: Style.font.caption
+                verticalPadding: Style.space(1)
+                horizontalPadding: Style.space(6)
+                foreground: root.urgent
+                accent: root.urgent
+                fontFamily: root.fontFamily
+                onClicked: aether.clearFeedback()
+              }
             }
           }
 
@@ -400,6 +531,7 @@ Panel {
           if (root.confirmAction === "removeZeptun") return i18n.t("confirm.removeZeptun").arg(root.confirmTarget)
           if (root.confirmAction === "resetAll") return i18n.t("confirm.resetAll")
           if (root.confirmAction === "importConfig") return i18n.t("confirm.importConfig").arg(root.confirmTarget)
+          if (root.confirmAction === "unenrollTeam") return i18n.t("confirm.unenrollTeam").arg(root.confirmTarget)
           return ""
         }
         confirmText: {
@@ -435,6 +567,10 @@ Panel {
         root.initialLogsSubTab = "doctor"
         root.switchTab("logs")
       }
+      onOpenZeroTrustSetup: {
+        root.initialSettingsCategory = "zerotrust"
+        root.switchTab("settings")
+      }
     }
   }
 
@@ -467,6 +603,7 @@ Panel {
       onRequestRemoveCore: function(path) { root.openConfirm("removeCore", path) }
       onRequestResetAll: root.openConfirm("resetAll", "")
       onRequestImportConfig: function(path) { root.openConfirm("importConfig", path) }
+      onRequestUnenrollTeam: function(teamName) { root.openConfirm("unenrollTeam", teamName) }
     }
   }
 

@@ -11,7 +11,7 @@ All user configuration is managed centrally and persisted across shell restarts 
 1. **Storage**: `~/.config/omarchy-aether/config.env` (permissions `0600`).
 2. **Schema Definition**: `Model.js` (`SCHEMA` dictionary) defines key types, categories, defaults, labels, descriptions, and whether the setting is basic or advanced.
 3. **Execution & Control**: `bin/aether-ctl` translates key-value pairs into upstream CLI arguments, validates formats, triggers hot-restarts when running, and executes atomic presets.
-4. **UI Browser**: The popup panel's **Settings** tab features live search across all 97 settings, Basic/Advanced view modes, dynamic "Modified (N)" filtering chips, active preset detection, full configuration export/import backup actions, and per-setting and global reset capabilities.
+4. **UI Browser**: The popup panel's **Settings** tab features live search across all settings (automatically searching across categories and Basic/Advanced levels), dynamic "Modified (N)" filtering, active preset detection, configuration export/import backup actions, and per-setting and global reset capabilities. System routing (Zeptun) settings live in the dedicated **Routing** tab.
 
 ---
 
@@ -195,5 +195,5 @@ Enterprise authentication, enrollment credentials, and Gateway inspection.
 | `access_secret` | `AETHER_ACCESS_CLIENT_SECRET` | `secret` | `""` | Cloudflare Access service token Client Secret. |
 | `access_token` | `AETHER_ACCESS_TOKEN` | `secret` | `""` | Zero Trust enrollment JWT token. |
 | `access_email` | `AETHER_ACCESS_EMAIL` | `string` | `""` | Enrollment user email address. |
-| `enroll_address` | `--enroll-address <host>` | `string` | `""` | Custom Zero Trust enrollment API host/address. |
+| `api_address` | `--api-address <host>` | `string` | `""` | Custom WARP / Zero Trust API host/address (legacy `enroll_address` auto-migrates). |
 | `gateway` | `--gateway` | `bool` | `0` *(false)* | Route HTTP/HTTPS through Cloudflare Gateway inspection. |

@@ -42,12 +42,13 @@ The plugin talks to the Aether core through `bin/aether-ctl`. It can download th
 
 - Single canonical home for all [Zeptun](https://github.com/Noisemux/zeptun) (`v1.1.3`) TUN controls — no settings duplicated across tabs.
 - Basic & Advanced routing tuning: profile, MTU, IPv6, strict leak protection, persistent auto-start, DNS mode & resolvers, Fake-IP, port 53 hijack, UDP carrier, TCP/IP stack, congestion control, nftables auto-redirect, TFO, offloads, async I/O backend, CIDR/UID exclusions, log level, and custom binary path.
-- **Tor & Psiphon Notice**: Detects multi-hop egress with an atomic 1-click fix (`Fake-IP` + `UDP over TCP`).
+- **Tor & Psiphon Zero-Loopback Isolation**: Automatically runs Aether and child helpers (`psiphon-tunnel-core`, `lyrebird`, `obfs4proxy`) inside `aether.slice` with isolated `nftables` cgroup v2 marking (`fwmark 0xff`) + TUN source-IP masquerade, and enables Fake-IP TCP-only mode for Tor/Psiphon egress.
 
 **Popup panel — Settings tab**
 
 - **Profile Presets**: 1-click profiles (`Default`, `Stealth`, `Speed`, `Tor`, `Psiphon`) with active preset & modified counter.
 - **Schema-Driven Search & Categories**: Live search searches both Basic and Advanced settings automatically across Core, Network, TLS 1.3, Bypass, Zero Trust, and Modified views, with per-field reset and Reset All.
+- **Cloudflare Zero Trust Enrollment**: Built-in interactive enrollment wizard (Email one-time code with persistent panel OTP banner, Browser JWT for SSO/IdP orgs, and headless Service Token) plus 1-click switching between Personal WARP and saved Zero Trust organizations.
 - **Core Manager**: Active binary, version, `CAP_NET_ADMIN` badge, 1-click update banner, discovered cores switcher, and config backup/restore.
 
 **Popup panel — Logs & Diagnostics tab**
