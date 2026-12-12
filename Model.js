@@ -39,6 +39,41 @@ var SCHEMA = [
     description: "Use TCP-based HTTP/2 instead of UDP/QUIC when UDP is blocked or throttled."
   },
   {
+    key: "handshake_via",
+    label: "H3 Handshake Handoff",
+    category: "core",
+    level: "basic",
+    type: "string",
+    defaultValue: "",
+    placeholder: "DE or socks5://127.0.0.1:1080",
+    description: "Perform HTTP/3 handshake via a Psiphon country code or proxy, then migrate to your direct line (HTTP/3 + IPv4 only)."
+  },
+  {
+    key: "opener",
+    label: "HTTP/3 Opener Packet",
+    category: "core",
+    level: "basic",
+    type: "enum",
+    defaultValue: "auto",
+    options: [
+      { value: "auto", label: "Auto (STUN + QUIC v2)" },
+      { value: "stun", label: "STUN request only" },
+      { value: "quic-v2", label: "QUIC v2 bait only" },
+      { value: "off", label: "Off (no opener packet)" }
+    ],
+    description: "UDP opener sent ahead of HTTP/3 handshakes to defeat stateful flow drops."
+  },
+  {
+    key: "nat64",
+    label: "Gool NAT64 Exit",
+    category: "core",
+    level: "basic",
+    type: "string",
+    defaultValue: "auto",
+    placeholder: "auto, off, NL,GB,FI,US, or IPv6 /96",
+    description: "Public NAT64 country (NL, GB, FI, US) or IPv6 /96 prefix for Gool's inner WireGuard hop."
+  },
+  {
     key: "scan",
     label: "Scan Strategy",
     category: "core",
@@ -46,11 +81,11 @@ var SCHEMA = [
     type: "enum",
     defaultValue: "balanced",
     options: [
-      { value: "balanced", label: "Balanced — collect a few, keep fastest" },
-      { value: "turbo", label: "Turbo — first responder wins" },
-      { value: "verified", label: "Verified — measured connect-ip edges" },
-      { value: "thorough", label: "Thorough — sweep whole ranges" },
-      { value: "ironclad", label: "Ironclad — live data-plane verified" }
+      { value: "balanced", label: "Balanced (collect a few, keep fastest)" },
+      { value: "turbo", label: "Turbo (first responder wins)" },
+      { value: "verified", label: "Verified (measured connect-ip edges)" },
+      { value: "thorough", label: "Thorough (sweep whole ranges)" },
+      { value: "ironclad", label: "Ironclad (live data-plane verified)" }
     ],
     description: "Endpoint scanning strategy used on startup and reconnect."
   },
@@ -62,12 +97,12 @@ var SCHEMA = [
     type: "enum",
     defaultValue: "firewall",
     options: [
-      { value: "firewall", label: "Firewall — default for MASQUE" },
-      { value: "balanced", label: "Balanced — default for WireGuard" },
-      { value: "light", label: "Light — subtle packet shaping" },
-      { value: "gfw", label: "GFW — hardened against DPI" },
-      { value: "aggressive", label: "Aggressive — maximum padding" },
-      { value: "off", label: "Off — standard packets" }
+      { value: "firewall", label: "Firewall (default for MASQUE)" },
+      { value: "balanced", label: "Balanced (default for WireGuard)" },
+      { value: "light", label: "Light (subtle packet shaping)" },
+      { value: "gfw", label: "GFW (hardened against DPI)" },
+      { value: "aggressive", label: "Aggressive (maximum padding)" },
+      { value: "off", label: "Off (standard packets)" }
     ],
     description: "Synthetic padding and timing profile to disguise tunnel handshakes."
   },
@@ -123,10 +158,10 @@ var SCHEMA = [
     type: "enum",
     defaultValue: "",
     options: [
-      { value: "", label: "Auto — detect from CPU and RAM" },
-      { value: "low", label: "Low — constrained devices" },
-      { value: "medium", label: "Medium — standard desktop" },
-      { value: "high", label: "High — multi-core / servers" }
+      { value: "", label: "Auto (detect from CPU and RAM)" },
+      { value: "low", label: "Low (constrained devices)" },
+      { value: "medium", label: "Medium (standard desktop)" },
+      { value: "high", label: "High (multi-core / servers)" }
     ],
     description: "Worker thread count, socket concurrency, and memory buffers."
   },
@@ -141,12 +176,12 @@ var SCHEMA = [
   },
   {
     key: "no_quic_v2",
-    label: "Disable QUIC v2",
+    label: "Omit QUIC v2 from Auto Opener",
     category: "core",
     level: "advanced",
     type: "boolean",
     defaultValue: false,
-    description: "Force QUIC v1 when middleboxes drop QUIC v2 handshakes."
+    description: "Leave the QUIC v2 bait packet out when Opener is set to Auto."
   },
   {
     key: "no_data_check",
@@ -242,7 +277,17 @@ var SCHEMA = [
     type: "number",
     defaultValue: 1819,
     placeholder: "1819",
-    description: "Local TCP port on 127.0.0.1 serving SOCKS5 traffic (1024-65535)."
+    description: "Local TCP/UDP port serving SOCKS5 traffic (1024-65535)."
+  },
+  {
+    key: "bind_host",
+    label: "Bind Interface Address",
+    category: "network",
+    level: "advanced",
+    type: "string",
+    defaultValue: "127.0.0.1",
+    placeholder: "127.0.0.1 or 0.0.0.0",
+    description: "Local listen IP for SOCKS5/HTTP proxies (0.0.0.0 shares on LAN with fixed UDP in v2.5.0)."
   },
   {
     key: "http_proxy_port",
@@ -292,7 +337,7 @@ var SCHEMA = [
     type: "string",
     defaultValue: "",
     placeholder: "socks5://127.0.0.1:9050",
-    description: "Dial Aether itself through an upstream SOCKS5 or HTTP proxy."
+    description: "Dial Aether (and Tor/Psiphon) through an upstream proxy; supports user:pass@ and fails closed if UDP drops."
   },
   {
     key: "routes_file",
@@ -445,8 +490,8 @@ var SCHEMA = [
     type: "enum",
     defaultValue: "off",
     options: [
-      { value: "off", label: "Off — standard SNI" },
-      { value: "auto", label: "Auto — negotiate ECH via DoH / DNS" }
+      { value: "off", label: "Off (standard SNI)" },
+      { value: "auto", label: "Auto (negotiate ECH via DoH / DNS)" }
     ],
     description: "Encrypt TLS SNI using Cloudflare ECH configs (CLI also accepts base64 ECH configs)."
   },
@@ -487,11 +532,20 @@ var SCHEMA = [
     type: "enum",
     defaultValue: "auto",
     options: [
-      { value: "auto", label: "Auto — strict for Zero Trust, relaxed for WARP" },
-      { value: "1", label: "Strict — enforce on all connections" },
-      { value: "0", label: "Disabled — allow unverified certs" }
+      { value: "auto", label: "Auto (strict for Zero Trust, relaxed for WARP)" },
+      { value: "1", label: "Strict (enforce pins and system roots)" },
+      { value: "0", label: "Disabled (skip WARP API / pin checks)" }
     ],
-    description: "Upstream TLS certificate verification policy."
+    description: "Upstream TLS certificate policy for MASQUE gateways, WARP API, and DoH."
+  },
+  {
+    key: "insecure",
+    label: "Skip Root Cert Checks (--insecure)",
+    category: "tls",
+    level: "advanced",
+    type: "boolean",
+    defaultValue: false,
+    description: "Skip system root verification for Zero Trust sign-in, bridge fetches, WARP API, and DoH (MASQUE stays pinned)."
   },
   {
     key: "tls13_ciphers",
@@ -561,7 +615,7 @@ var SCHEMA = [
     type: "enum",
     defaultValue: "",
     options: [
-      { value: "", label: "Default — automatic" },
+      { value: "", label: "Default (automatic)" },
       { value: "new", label: "New draft" },
       { value: "old", label: "Legacy draft" }
     ],
@@ -678,8 +732,8 @@ var SCHEMA = [
     level: "advanced",
     type: "string",
     defaultValue: "",
-    placeholder: "consumer-masque.cloudflareclient.com",
-    description: "Override TLS SNI sent to the MASQUE gateway."
+    placeholder: "auto or www.cloudflare.com,cdnjs.cloudflare.com",
+    description: "Single SNI, comma-separated SNI list, or 'auto' for MASQUE HTTP/3 and HTTP/2 handshakes."
   },
 
   // -----------------------------------------------------------------
@@ -693,9 +747,9 @@ var SCHEMA = [
     type: "enum",
     defaultValue: "auto",
     options: [
-      { value: "auto", label: "Auto — pick best egress" },
-      { value: "cdn", label: "CDN — domain-fronted meek only" },
-      { value: "direct", label: "Direct — no CDN fronting" }
+      { value: "auto", label: "Auto (pick best egress)" },
+      { value: "cdn", label: "CDN (domain-fronted meek only)" },
+      { value: "direct", label: "Direct (no CDN fronting)" }
     ],
     description: "How Psiphon establishes its obfuscated tunnel."
   },
@@ -807,9 +861,9 @@ var SCHEMA = [
     type: "enum",
     defaultValue: "auto",
     options: [
-      { value: "auto", label: "Auto — Onionoo alongside BridgeDB" },
-      { value: "only", label: "Only — Onionoo relays exclusively" },
-      { value: "off", label: "Off — BridgeDB bridges only" }
+      { value: "auto", label: "Auto (Onionoo alongside BridgeDB)" },
+      { value: "only", label: "Only (Onionoo relays exclusively)" },
+      { value: "off", label: "Off (BridgeDB bridges only)" }
     ],
     description: "How Aether discovers Tor entry relays (CLI also accepts a numeric relay count, e.g. 80)."
   },
@@ -834,7 +888,7 @@ var SCHEMA = [
     type: "enum",
     defaultValue: "",
     options: [
-      { value: "", label: "Auto — try plain Tor, fall back to bridges" },
+      { value: "", label: "Auto (try plain Tor, fall back to bridges)" },
       { value: "on", label: "Always use bridges" },
       { value: "off", label: "Never use bridges" }
     ],
@@ -996,9 +1050,9 @@ var SCHEMA = [
     type: "enum",
     defaultValue: "desktop",
     options: [
-      { value: "desktop", label: "Desktop — balanced throughput & offload" },
-      { value: "mobile", label: "Mobile — battery-conscious, lower MTU" },
-      { value: "server", label: "Server — max throughput, minimal logs" }
+      { value: "desktop", label: "Desktop (balanced throughput & offload)" },
+      { value: "mobile", label: "Mobile (battery-conscious, lower MTU)" },
+      { value: "server", label: "Server (max throughput, minimal logs)" }
     ],
     description: "Pre-tuned buffer and queue profile for the Zeptun engine."
   },
@@ -1053,8 +1107,8 @@ var SCHEMA = [
     defaultValue: "systemd_resolved",
     options: [
       { value: "systemd_resolved", label: "systemd-resolved (~. default route)" },
-      { value: "hijack", label: "Hijack — capture port 53 into tunnel" },
-      { value: "off", label: "Off — leave system DNS untouched" }
+      { value: "hijack", label: "Hijack (capture port 53 into tunnel)" },
+      { value: "off", label: "Off (leave system DNS untouched)" }
     ],
     description: "How system DNS queries are routed to prevent ISP poisoning."
   },
@@ -1100,7 +1154,7 @@ var SCHEMA = [
     options: [
       { value: "udp", label: "Native UDP (SOCKS5 UDP ASSOCIATE)" },
       { value: "tcp", label: "UDP over TCP (framed over control stream)" },
-      { value: "off", label: "Disabled — TCP only (recommended for Tor / Psiphon)" }
+      { value: "off", label: "Disabled: TCP only (recommended for Tor / Psiphon)" }
     ],
     description: "How UDP packets entering zeptun0 are forwarded through SOCKS5."
   },
@@ -1113,9 +1167,9 @@ var SCHEMA = [
     type: "enum",
     defaultValue: "userspace",
     options: [
-      { value: "userspace", label: "Userspace — full userspace stack" },
-      { value: "hybrid", label: "Hybrid — kernel + userspace" },
-      { value: "system", label: "System — kernel NAT stack" }
+      { value: "userspace", label: "Userspace (full userspace stack)" },
+      { value: "hybrid", label: "Hybrid (kernel + userspace)" },
+      { value: "system", label: "System (kernel NAT stack)" }
     ],
     description: "TCP/IP stack used to terminate packets from the TUN device."
   },
@@ -1264,15 +1318,24 @@ function defaultConfigMap() {
 function parseStatus(rawJson) {
   var cfg = defaultConfigMap();
   var base = {
-    plugin_version: "2.2.0",
+    plugin_version: "2.3.0",
     installed: false,
     binary: "",
     binary_version: "",
-    core_pinned_version: "v2.4.0",
+    core_pinned_version: "v2.5.0",
     core_update_available: false,
     has_cap_net_admin: false,
     running: false,
+    process_alive: false,
     pid: "",
+    tunnel_established: false,
+    connectivity_verified: false,
+    connection_state: "disconnected",
+    state_detail: "",
+    connection_error: "",
+    active_peer: "",
+    active_opener: "",
+    active_nat64: "",
     connected: false,
     ip: "",
     colo: "",
@@ -1353,8 +1416,21 @@ function parseStatus(rawJson) {
   base.core_update_available = parsed.core_update_available === true;
   base.has_cap_net_admin = parsed.has_cap_net_admin === true;
   base.running = parsed.running === true;
+  base.process_alive = parsed.process_alive !== undefined ? parsed.process_alive === true : base.running;
   base.pid = String(parsed.pid || "");
-  base.connected = parsed.connected === true;
+  base.tunnel_established = parsed.tunnel_established !== undefined ? parsed.tunnel_established === true : (parsed.connected === true);
+  base.connectivity_verified = parsed.connectivity_verified !== undefined ? parsed.connectivity_verified === true : (parsed.connected === true);
+  if (parsed.connection_state !== undefined && parsed.connection_state !== null && String(parsed.connection_state) !== "") {
+    base.connection_state = String(parsed.connection_state);
+  } else {
+    base.connection_state = parsed.connected === true ? "connected" : (base.running ? "handshaking" : "disconnected");
+  }
+  base.state_detail = String(parsed.state_detail || "");
+  base.connection_error = String(parsed.connection_error || "");
+  base.active_peer = String(parsed.active_peer || "");
+  base.active_opener = String(parsed.active_opener || "");
+  base.active_nat64 = String(parsed.active_nat64 || "");
+  base.connected = base.connection_state === "connected" || (parsed.connection_state === undefined && parsed.connected === true);
   base.ip = String(parsed.ip || "");
   base.colo = String(parsed.colo || "");
   base.loc = String(parsed.loc || "");
@@ -1483,6 +1559,305 @@ function zeptunStateLabel(state, error, available) {
 }
 
 // -----------------------------------------------------------------
+// Authoritative Connection Lifecycle Presentation & Validation
+// -----------------------------------------------------------------
+
+function isTransitionalState(state) {
+  return state === "starting" || state === "initializing" || state === "scanning"
+    || state === "handshaking" || state === "verifying" || state === "reconnecting"
+    || state === "stopping";
+}
+
+function connectionStateMeta(state, installed, statusLoaded) {
+  if (!statusLoaded) {
+    return { label: "Checking", tone: "muted", transitional: true, connected: false, error: false };
+  }
+  if (!installed) {
+    return { label: "Core Missing", tone: "fail", transitional: false, connected: false, error: true };
+  }
+  switch (state) {
+    case "connected":
+      return { label: "Connected", tone: "ok", transitional: false, connected: true, error: false };
+    case "starting":
+      return { label: "Starting", tone: "warn", transitional: true, connected: false, error: false };
+    case "initializing":
+      return { label: "Initializing", tone: "warn", transitional: true, connected: false, error: false };
+    case "scanning":
+      return { label: "Scanning", tone: "warn", transitional: true, connected: false, error: false };
+    case "handshaking":
+      return { label: "Handshaking", tone: "warn", transitional: true, connected: false, error: false };
+    case "verifying":
+      return { label: "Verifying", tone: "accent", transitional: true, connected: false, error: false };
+    case "reconnecting":
+      return { label: "Reconnecting", tone: "warn", transitional: true, connected: false, error: false };
+    case "stopping":
+      return { label: "Stopping", tone: "muted", transitional: true, connected: false, error: false };
+    case "degraded":
+      return { label: "No Traffic", tone: "warn", transitional: false, connected: false, error: true };
+    case "failed":
+      return { label: "Failed", tone: "fail", transitional: false, connected: false, error: true };
+    default:
+      return { label: "Disconnected", tone: "muted", transitional: false, connected: false, error: false };
+  }
+}
+
+function _isValidIp(ip) {
+  var s = String(ip || "").trim();
+  if (/^([0-9]{1,3}\.){3}[0-9]{1,3}$/.test(s)) {
+    var parts = s.split(".");
+    for (var i = 0; i < parts.length; i++) {
+      var n = Number(parts[i]);
+      if (n < 0 || n > 255) return false;
+    }
+    return true;
+  }
+  return s.indexOf(":") !== -1 && /^[0-9a-fA-F:]+$/.test(s) && s.indexOf(":::") === -1;
+}
+
+function _isValidSocketAddr(raw) {
+  var s = String(raw || "").trim();
+  var m6 = s.match(/^\[([0-9a-fA-F:]+)\]:([0-9]{1,5})$/);
+  if (m6) {
+    var p6 = Number(m6[2]);
+    return _isValidIp(m6[1]) && p6 >= 1 && p6 <= 65535;
+  }
+  var m4 = s.match(/^(([0-9]{1,3}\.){3}[0-9]{1,3}):([0-9]{1,5})$/);
+  if (m4) {
+    var p4 = Number(m4[3]);
+    return _isValidIp(m4[1]) && p4 >= 1 && p4 <= 65535;
+  }
+  return false;
+}
+
+function _protocolHasH3Outer(proto) {
+  return proto === "masque" || proto === "gool" || proto === "mim" || proto === "tor" || proto === "psiphon";
+}
+
+function settingDependencyState(key, cfg) {
+  var c = cfg || {};
+  var proto = String(c.protocol || "masque");
+  var isH2 = c.h2 === true || c.h2 === "1" || c.h2 === 1;
+  var ipMode = String(c.ip || "v4");
+
+  if (key === "fragment_size" || key === "fragment_delay") {
+    var frag = c.fragment === true || c.fragment === "1" || c.fragment === 1;
+    if (!frag) return { enabled: false, reason: "Enable ClientHello Fragmentation first." };
+  }
+  if (key === "ech_dns" || key === "ech_domain") {
+    var ech = String(c.ech || "off");
+    if (ech === "" || ech === "off") return { enabled: false, reason: "Set ECH to Auto first." };
+  }
+  if (key === "handshake_via") {
+    if (isH2) return { enabled: false, reason: "Requires HTTP/3; disable MASQUE over HTTP/2." };
+    if (!_protocolHasH3Outer(proto)) return { enabled: false, reason: "Requires MASQUE, Gool, MIM, WARP -> Tor, or WARP -> Psiphon." };
+    if (ipMode === "v6") return { enabled: false, reason: "Requires IPv4 gateways (not compatible with IPv6-only)." };
+  }
+  if (key === "opener") {
+    if (isH2) return { enabled: false, reason: "Applies to HTTP/3 QUIC handshakes only." };
+    if (!_protocolHasH3Outer(proto)) return { enabled: false, reason: "Applies to MASQUE HTTP/3 transports only." };
+  }
+  if (key === "no_quic_v2") {
+    if (isH2 || !_protocolHasH3Outer(proto)) return { enabled: false, reason: "Applies to HTTP/3 QUIC handshakes only." };
+    var op = String(c.opener || "auto");
+    if (op !== "" && op !== "auto") return { enabled: false, reason: "Only affects Opener when set to Auto." };
+  }
+  if (key === "nat64") {
+    if (proto !== "gool") return { enabled: false, reason: "Applies only to Gool (WireGuard in MASQUE)." };
+  }
+  if (key === "h2_peer") {
+    if (!isH2) return { enabled: false, reason: "Enable MASQUE over HTTP/2 first." };
+  }
+  if (key === "keepalive" || key === "no_profile_retry") {
+    if (proto !== "wg" && proto !== "gool" && proto !== "gool-classic") {
+      return { enabled: false, reason: "Applies to WireGuard and Gool protocols." };
+    }
+  }
+  if (key === "stats_secs") {
+    var st = c.stats === true || c.stats === "1" || c.stats === 1;
+    if (!st) return { enabled: false, reason: "Enable Live Traffic Stats first." };
+  }
+  if (key === "exit_loc_secs") {
+    if (String(c.exit_loc || "").trim() === "") return { enabled: false, reason: "Set an Exit Country Filter first." };
+  }
+  return { enabled: true, reason: "" };
+}
+
+// Client-side validation mirroring bin/lib/config.sh rules for instant inline feedback.
+// Returns "" when valid, or a concise human-readable error message.
+function validateSetting(key, rawValue, effectiveConfig) {
+  var val = rawValue !== undefined && rawValue !== null ? String(rawValue).trim() : "";
+  var c = effectiveConfig || {};
+  var proto = String(c.protocol || "masque");
+  var isH2 = c.h2 === true || c.h2 === "1" || c.h2 === 1;
+
+  if (key === "socks_port") {
+    if (!/^[0-9]+$/.test(val) || Number(val) < 1024 || Number(val) > 65535) {
+      return "Must be a port number between 1024 and 65535.";
+    }
+    if (Number(c.http_proxy_port || 0) > 0 && Number(c.http_proxy_port) === Number(val)) {
+      return "SOCKS5 port cannot match HTTP CONNECT port.";
+    }
+  } else if (key === "http_proxy_port") {
+    if (!/^[0-9]+$/.test(val) || Number(val) < 0 || Number(val) > 65535) {
+      return "Must be 0 (disabled) or a port between 1 and 65535.";
+    }
+    if (Number(val) > 0 && Number(c.socks_port || 1819) === Number(val)) {
+      return "HTTP CONNECT port cannot match SOCKS5 port.";
+    }
+  } else if (key === "protocol") {
+    if (!_protocolHasH3Outer(val) && String(c.handshake_via || "").trim() !== "") {
+      return "Clear H3 Handshake Handoff before switching to " + val + ".";
+    }
+  } else if (key === "bind_host") {
+    var bh = val === "" ? "127.0.0.1" : val.replace(/^\[|\]$/g, "");
+    if (!_isValidIp(bh)) {
+      return "Enter a valid IPv4 or IPv6 address (e.g. 127.0.0.1, 0.0.0.0, ::1).";
+    }
+  } else if (key === "keepalive") {
+    if (!/^[0-9]+$/.test(val) || Number(val) > 86400) {
+      return "Must be an integer between 0 and 86400.";
+    }
+  } else if (key === "sysroute_mtu") {
+    if (!/^[0-9]+$/.test(val) || Number(val) < 576 || Number(val) > 65535) {
+      return "Must be an integer between 576 and 65535.";
+    }
+  } else if (key === "tls_server_padding") {
+    if (val !== "" && (!/^[0-9]+$/.test(val) || Number(val) > 65535)) {
+      return "Must be empty or an integer between 0 and 65535.";
+    }
+  } else if (key === "validate_secs" || key === "startup_secs" || key === "reconnect_secs" || key === "stats_secs" || key === "exit_loc_secs") {
+    if (val !== "" && !/^[0-9]+$/.test(val)) {
+      return "Must be empty or a non-negative integer.";
+    }
+  } else if (key === "upstream") {
+    if (val !== "") {
+      var m = val.match(/^(socks5|socks5h|http):\/\/.+:([0-9]+)$/);
+      if (!m || Number(m[2]) < 1 || Number(m[2]) > 65535) {
+        return "Use socks5://, socks5h://, or http:// with host and port (1-65535).";
+      }
+      var hv = String(c.handshake_via || "").trim();
+      if (hv.indexOf("://") !== -1) {
+        return "Cannot combine upstream proxy with a proxy URL in handshake_via.";
+      }
+    }
+  } else if (key === "handshake_via") {
+    if (val !== "") {
+      var isRegion = /^[A-Za-z]{2}$/.test(val);
+      var mHv = val.match(/^(socks5|socks5h|http):\/\/.+:([0-9]+)$/);
+      var isProxy = Boolean(mHv && Number(mHv[2]) >= 1 && Number(mHv[2]) <= 65535);
+      if (!isRegion && !isProxy) {
+        return "Use a 2-letter country code (e.g. DE) or a socks5:// / http:// proxy URL.";
+      }
+      if (isH2) return "Incompatible with MASQUE over HTTP/2 (requires HTTP/3).";
+      if (!_protocolHasH3Outer(proto)) return "Requires an HTTP/3 MASQUE outer hop (not " + proto + ").";
+      if (String(c.ip || "v4") === "v6") return "Requires IPv4 gateways (incompatible with IPv6-only).";
+      if (isProxy && String(c.upstream || "").trim() !== "") {
+        return "Proxy handshake_via cannot be combined with upstream proxy.";
+      }
+    }
+  } else if (key === "h2") {
+    var wantH2 = rawValue === true || rawValue === "1" || rawValue === 1;
+    if (wantH2 && String(c.handshake_via || "").trim() !== "") {
+      return "Clear H3 Handshake Handoff before enabling HTTP/2.";
+    }
+  } else if (key === "ip") {
+    if (val === "v6" && String(c.handshake_via || "").trim() !== "") {
+      return "Clear H3 Handshake Handoff before switching to IPv6-only.";
+    }
+  } else if (key === "nat64") {
+    if (val !== "" && val.toLowerCase() !== "auto" && val.toLowerCase() !== "off") {
+      var nParts = val.split(",");
+      for (var ni = 0; ni < nParts.length; ni++) {
+        var np = nParts[ni].trim();
+        if (!np) return "Remove empty comma-separated entries.";
+        if (/^[A-Za-z]{2}$/.test(np)) {
+          var cc = np.toUpperCase();
+          if (cc !== "NL" && cc !== "GB" && cc !== "FI" && cc !== "US") {
+            return "Built-in NAT64 countries are NL, GB, FI, US (or provide an IPv6 /96 prefix).";
+          }
+        } else if (/^\[?[0-9a-fA-F:]+\]?(\/96)?$/.test(np) && np.indexOf(":") !== -1) {
+          var addr6 = np.replace(/\/96$/, "").replace(/^\[|\]$/g, "");
+          if (!_isValidIp(addr6)) return "Invalid IPv6 /96 prefix: " + np;
+        } else {
+          return "Use auto, off, NL/GB/FI/US, or IPv6 /96 prefix.";
+        }
+      }
+    }
+  } else if (key === "masque_sni") {
+    if (val !== "" && val.toLowerCase() !== "auto") {
+      var sParts = val.split(",");
+      for (var si = 0; si < sParts.length; si++) {
+        var sp = sParts[si].trim();
+        if (!sp) return "Remove empty comma-separated hostname.";
+        if (sp.toLowerCase() === "auto") return "'auto' cannot be mixed with explicit hostnames.";
+        if (!/^[A-Za-z0-9.-]+$/.test(sp) || sp.startsWith(".") || sp.endsWith(".") || sp.indexOf("..") !== -1) {
+          return "Invalid SNI hostname: " + sp;
+        }
+      }
+    }
+  } else if (key === "tor_bind" || key === "tor_http" || key === "psiphon_bind" || key === "psiphon_http") {
+    if (val !== "" && !_isValidSocketAddr(val)) {
+      return "Use ip:port or [ipv6]:port (e.g. 127.0.0.1:1820).";
+    }
+  } else if (key === "team") {
+    if (val !== "" && normalizeTeamName(val) === "") {
+      return "Use a valid team slug (letters, numbers, hyphens, underscores).";
+    }
+  } else if (key === "extra_args") {
+    if (/\$\(|`|[;|&]/.test(val)) {
+      return "Shell metacharacters (;, |, &, backticks, $()) are disallowed.";
+    }
+  }
+  return "";
+}
+
+// Validate all staged draft keys plus cross-option coupled keys against the
+// merged effective config. Returns { key: errorMessage } for every failing key.
+function collectDraftErrors(draftValues, effectiveConfig) {
+  var errors = {};
+  if (!draftValues || typeof draftValues !== "object") return errors;
+  var keys = Object.keys(draftValues);
+  if (keys.length === 0) return errors;
+
+  var checkSet = {};
+  for (var i = 0; i < keys.length; i++) checkSet[keys[i]] = true;
+  var coupled = ["handshake_via", "h2", "protocol", "ip", "upstream", "socks_port", "http_proxy_port"];
+  for (var j = 0; j < coupled.length; j++) checkSet[coupled[j]] = true;
+
+  var eff = effectiveConfig || {};
+  for (var k in checkSet) {
+    var val = Object.prototype.hasOwnProperty.call(draftValues, k) ? draftValues[k] : eff[k];
+    var err = validateSetting(k, val, eff);
+    if (err !== "") errors[k] = err;
+  }
+  return errors;
+}
+
+// Short human-readable preview of staged setting labels (e.g. "Opener, NAT64 Exit +2 more").
+function formatDraftSummary(draftKeys) {
+  if (!draftKeys || draftKeys.length === 0) return "";
+  var labels = [];
+  for (var i = 0; i < draftKeys.length && i < 3; i++) {
+    var item = getSchemaItem(draftKeys[i]);
+    labels.push(item ? item.label : draftKeys[i]);
+  }
+  var extra = draftKeys.length - labels.length;
+  return labels.join(", ") + (extra > 0 ? (" +" + extra + " more") : "");
+}
+
+// Whether a given SettingsTab category currently has any unsaved draft keys.
+function categoryHasDraft(categoryId, draftValues) {
+  if (!draftValues || typeof draftValues !== "object") return false;
+  var keys = Object.keys(draftValues);
+  for (var i = 0; i < keys.length; i++) {
+    var item = getSchemaItem(keys[i]);
+    if (!item || item.category === "routing") continue;
+    if (categoryId === "all" || categoryId === "modified" || item.category === categoryId) return true;
+  }
+  return false;
+}
+
+// -----------------------------------------------------------------
 // Zero Trust Enrollment Helpers (matching aether/src/zerotrust.rs)
 // -----------------------------------------------------------------
 
@@ -1538,6 +1913,52 @@ function parseZeroTrustProgressLine(line) {
   if (/warp enabled for device/i.test(clean)) return "WARP enabled! Saving organization identity…";
   if (/provisioned and saved/i.test(clean)) return "Enrollment saved!";
   return "";
+}
+
+// Validate all staged draft keys plus cross-option coupled keys against the
+// merged effective config. Returns { key: errorMessage } for every failing key.
+function collectDraftErrors(draftValues, effectiveConfig) {
+  var errors = {};
+  if (!draftValues || typeof draftValues !== "object") return errors;
+  var keys = Object.keys(draftValues);
+  if (keys.length === 0) return errors;
+
+  var checkSet = {};
+  for (var i = 0; i < keys.length; i++) checkSet[keys[i]] = true;
+  var coupled = ["handshake_via", "h2", "protocol", "ip", "upstream", "socks_port", "http_proxy_port"];
+  for (var j = 0; j < coupled.length; j++) checkSet[coupled[j]] = true;
+
+  var eff = effectiveConfig || {};
+  for (var k in checkSet) {
+    var val = Object.prototype.hasOwnProperty.call(draftValues, k) ? draftValues[k] : eff[k];
+    var err = validateSetting(k, val, eff);
+    if (err !== "") errors[k] = err;
+  }
+  return errors;
+}
+
+// Short human-readable preview of staged setting labels (e.g. "Opener, NAT64 Exit +2 more").
+function formatDraftSummary(draftKeys) {
+  if (!draftKeys || draftKeys.length === 0) return "";
+  var labels = [];
+  for (var i = 0; i < draftKeys.length && i < 3; i++) {
+    var item = getSchemaItem(draftKeys[i]);
+    labels.push(item ? item.label : draftKeys[i]);
+  }
+  var extra = draftKeys.length - labels.length;
+  return labels.join(", ") + (extra > 0 ? (" +" + extra + " more") : "");
+}
+
+// Whether a given SettingsTab category currently has any unsaved draft keys.
+function categoryHasDraft(categoryId, draftValues) {
+  if (!draftValues || typeof draftValues !== "object") return false;
+  var keys = Object.keys(draftValues);
+  for (var i = 0; i < keys.length; i++) {
+    var item = getSchemaItem(keys[i]);
+    if (!item || item.category === "routing") continue;
+    if (categoryId === "all" || categoryId === "modified" || item.category === categoryId) return true;
+  }
+  return false;
 }
 
 function extractZeroTrustError(rawOutput) {
@@ -1670,10 +2091,11 @@ function cleanLogLines(rawText) {
   return String(rawText).replace(/\x1B\[[0-9;]*[mK]/g, "");
 }
 
-function parseLogLines(rawText, filterQuery) {
+function parseLogLines(rawText, filterQuery, minSeverity) {
   var cleaned = cleanLogLines(rawText);
   if (!cleaned) return [];
   var q = String(filterQuery || "").trim().toLowerCase();
+  var sev = String(minSeverity || "all");
   var lines = cleaned.split("\n");
   var out = [];
 
@@ -1685,15 +2107,17 @@ function parseLogLines(rawText, filterQuery) {
     var level = "normal";
     if (/error|failed|fatal|abort|cannot|denied|refused/i.test(line)) {
       level = "error";
-    } else if (/warn|warning|retry|dropping|cooldown|stall/i.test(line)) {
+    } else if (/warn|warning|retry|dropping|cooldown|stall|reconnecting|400/i.test(line)) {
       level = "warn";
-    } else if (/connected|warp=on|success|accepted|handshake complete|listening|tunnel open|bootstrapped 100%/i.test(line)) {
+    } else if (/connected|warp=on|success|accepted|handshake complete|listening|tunnel validated|gool ready|masque-in-masque ready|moved to this line|is ready|bootstrapped 100%/i.test(line)) {
       level = "ok";
-    } else if (/^\[plugin\]|launching|psiphon|tor|exit-loc|aether::stats/i.test(line)) {
+    } else if (/^\[plugin\]|launching|psiphon|tor|exit-loc|aether::stats|\[=\] up |handoff|nat64/i.test(line)) {
       level = "info";
     } else if (/^\[\d{4}-\d{2}-\d{2}/.test(line)) {
       level = "muted";
     }
+    if (sev === "error" && level !== "error") continue;
+    if (sev === "warn" && level !== "error" && level !== "warn") continue;
     out.push({ text: line, level: level });
   }
   return out;
@@ -1723,11 +2147,20 @@ function buildDoctorCards(data) {
 
   var coreOk = !!a.binary;
   var coreRunning = !!a.running;
-  var coreStatus = !coreOk ? "fail" : (coreRunning ? "ok" : "warn");
+  var cState = a.connection_state
+    ? String(a.connection_state)
+    : (coreRunning ? (String(r.probe || "") === "success" ? "connected" : "handshaking") : "disconnected");
+  var coreStatus = !coreOk ? "fail"
+    : (cState === "connected" ? "ok"
+      : (cState === "failed" ? "fail"
+        : (coreRunning ? "warn" : "muted")));
   var coreDetail = !coreOk
     ? "Binary not found"
-    : ((a.version || "Installed") + " · " + (coreRunning ? ("Running (PID " + a.pid + ")") : "Stopped")
-        + " · SOCKS5 :" + (a.socks_port || 1819) + " (" + (a.socks_port_status || "free") + ")");
+    : ((a.version || "Installed") + " · " + cState.toUpperCase()
+        + (coreRunning && a.pid ? (" (PID " + a.pid + ")") : "")
+        + " · " + (a.bind_addr || ("127.0.0.1:" + (a.socks_port || 1819)))
+        + " (" + (a.socks_port_status || "free") + ")"
+        + (a.active_peer ? (" · peer " + a.active_peer) : ""));
 
   var zInstalled = !!z.binary;
   var zStatus = !zInstalled ? "muted" : (z.running ? "ok" : (z.state === "FAILED" ? "fail" : (z.cap_net_admin ? "ok" : "warn")));
@@ -1782,17 +2215,21 @@ var PRESETS = {
   "default": {
     id: "default",
     name: "Default",
-    description: "MASQUE over QUIC with balanced scan and firewall obfuscation.",
+    description: "MASQUE over QUIC with balanced scan, STUN+QUICv2 opener, and firewall obfuscation.",
     settings: {
       protocol: "masque",
       h2: false,
+      handshake_via: "",
+      opener: "auto",
+      nat64: "auto",
       scan: "balanced",
       noize: "firewall",
       fragment: false,
       fragment_size: "8-16",
       fragment_delay: "2-10",
       ech: "off",
-      ip: "v4"
+      ip: "v4",
+      insecure: false
     }
   },
   "stealth": {
@@ -1802,6 +2239,7 @@ var PRESETS = {
     settings: {
       protocol: "masque",
       h2: true,
+      handshake_via: "",
       scan: "balanced",
       noize: "firewall",
       fragment: true,
@@ -1814,12 +2252,13 @@ var PRESETS = {
   "speed": {
     id: "speed",
     name: "Speed",
-    description: "MASQUE QUIC with turbo scan, light noise, and native UDP.",
+    description: "MASQUE QUIC with turbo scan, light noise, auto opener, and native UDP.",
     settings: {
       protocol: "masque",
       h2: false,
       scan: "turbo",
       noize: "light",
+      opener: "auto",
       fragment: false,
       sysroute_udp_mode: "udp",
       sysroute_congestion: "cubic"
@@ -1873,6 +2312,10 @@ function isSettingModified(key, val, hasSecret) {
   }
 
   // Normalize equivalent empty/default enums
+  if (key === "opener" && (val === "" || val === "auto") && def === "auto") return false;
+  if (key === "nat64" && (val === "" || val === "auto") && def === "auto") return false;
+  if (key === "masque_sni" && (val === "" || val === "auto") && def === "") return false;
+  if (key === "bind_host" && (val === "" || val === "127.0.0.1") && def === "127.0.0.1") return false;
   if (key === "tor_relays" && (val === "" || val === "auto") && def === "auto") return false;
   if (key === "tor_relay_ports" && (val === "" || val === "web") && def === "web") return false;
   if (key === "psiphon_mode" && (val === "" || val === "auto") && def === "auto") return false;
@@ -1921,6 +2364,52 @@ function detectActivePreset(configMap) {
     if (match) return id;
   }
   return "";
+}
+
+// Validate all staged draft keys plus cross-option coupled keys against the
+// merged effective config. Returns { key: errorMessage } for every failing key.
+function collectDraftErrors(draftValues, effectiveConfig) {
+  var errors = {};
+  if (!draftValues || typeof draftValues !== "object") return errors;
+  var keys = Object.keys(draftValues);
+  if (keys.length === 0) return errors;
+
+  var checkSet = {};
+  for (var i = 0; i < keys.length; i++) checkSet[keys[i]] = true;
+  var coupled = ["handshake_via", "h2", "protocol", "ip", "upstream", "socks_port", "http_proxy_port"];
+  for (var j = 0; j < coupled.length; j++) checkSet[coupled[j]] = true;
+
+  var eff = effectiveConfig || {};
+  for (var k in checkSet) {
+    var val = Object.prototype.hasOwnProperty.call(draftValues, k) ? draftValues[k] : eff[k];
+    var err = validateSetting(k, val, eff);
+    if (err !== "") errors[k] = err;
+  }
+  return errors;
+}
+
+// Short human-readable preview of staged setting labels (e.g. "Opener, NAT64 Exit +2 more").
+function formatDraftSummary(draftKeys) {
+  if (!draftKeys || draftKeys.length === 0) return "";
+  var labels = [];
+  for (var i = 0; i < draftKeys.length && i < 3; i++) {
+    var item = getSchemaItem(draftKeys[i]);
+    labels.push(item ? item.label : draftKeys[i]);
+  }
+  var extra = draftKeys.length - labels.length;
+  return labels.join(", ") + (extra > 0 ? (" +" + extra + " more") : "");
+}
+
+// Whether a given SettingsTab category currently has any unsaved draft keys.
+function categoryHasDraft(categoryId, draftValues) {
+  if (!draftValues || typeof draftValues !== "object") return false;
+  var keys = Object.keys(draftValues);
+  for (var i = 0; i < keys.length; i++) {
+    var item = getSchemaItem(keys[i]);
+    if (!item || item.category === "routing") continue;
+    if (categoryId === "all" || categoryId === "modified" || item.category === categoryId) return true;
+  }
+  return false;
 }
 
 function getPresetDescription(id) {

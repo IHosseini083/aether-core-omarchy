@@ -11,6 +11,7 @@ Column {
 
   required property var service
   required property var strings
+  property bool wideLayout: false
   property color foreground: Commons.Color.popups.text
   property color accent: Commons.Color.accent
   property color warningColor: Commons.Color.warning
@@ -63,11 +64,19 @@ Column {
     fontFamily: root.fontFamily
   }
 
+  GridLayout {
+    width: parent.width
+    columns: root.wideLayout ? 2 : 1
+    columnSpacing: Style.space(10)
+    rowSpacing: Style.space(10)
+
   // ---------------------------------------------------------------
   // 1. Current Status & Enrolled Organizations Switcher
   // ---------------------------------------------------------------
   Comp.SectionCard {
-    width: parent.width
+    Layout.fillWidth: true
+    Layout.fillHeight: true
+    Layout.preferredWidth: 1
     cardPadding: Style.space(10)
     tone: service.team !== "" ? (service.teamEnrolled ? "accent" : "warning") : "normal"
     foreground: root.foreground
@@ -239,7 +248,9 @@ Column {
   // 2. Interactive Enrollment Card (Email OTP / Browser JWT / Service Token)
   // ---------------------------------------------------------------
   Comp.SectionCard {
-    width: parent.width
+    Layout.fillWidth: true
+    Layout.fillHeight: true
+    Layout.preferredWidth: 1
     cardPadding: Style.space(10)
     tone: root.isAwaitingCode || service.enrollState === "success"
       ? "accent"
@@ -674,5 +685,6 @@ Column {
         }
       }
     }
+  }
   }
 }

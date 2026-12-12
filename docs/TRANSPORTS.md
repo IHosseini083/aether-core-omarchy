@@ -1,6 +1,6 @@
 # Aether Transports & Circumvention Guide
 
-Comprehensive reference on protocols, multi-hop chaining, obfuscation profiles, and TLS 1.3 fingerprint evasion in Aether core `v2.4.0`.
+Comprehensive reference on protocols, multi-hop chaining, obfuscation profiles, and TLS 1.3 fingerprint evasion in Aether core `v2.5.0`.
 
 ---
 
@@ -14,14 +14,16 @@ Aether provides multiple transport layers designed to bypass state-level deep pa
 - **Features**:
   - Connection migration across network switches (Wi-Fi ↔ LTE) without dropping the tunnel.
   - Zero round-trip time (0-RTT) session resumption.
-  - QUIC v2 opener packets (enabled by default) to defeat stateless firewall packet drops on initial handshake.
+  - **HTTP/3 Openers (`--opener`)**: Sends STUN connectivity checks and/or QUIC v2 version-negotiation bait packets ahead of HTTP/3 handshakes (`auto`, `stun`, `quic-v2`, `off`) to defeat stateful DPI flow drops.
+  - **Handshake Handoff (`--handshake-via`)**: Performs the initial HTTP/3 handshake through a Psiphon country helper (e.g. `DE`) or external proxy, then migrates the QUIC session onto your direct line for foreign exit at full direct speed (HTTP/3 + IPv4 only).
 - **Best For**: Maximum throughput, minimal latency, and gaming or streaming on networks that do not block UDP.
 
 ### 2. MASQUE HTTP/2
 - **Carrier**: TCP port 443 over TLS 1.3.
 - **Mechanism**: Multiplexes tunnel datagrams inside standard HTTP/2 streams.
 - **Features**:
-  - Full compatibility with TLS ClientHello fragmentation.
+  - Full compatibility with TLS ClientHello fragmentation and automatic reconnection on HTTP 400 responses (v2.5.0).
+  - Multi-value `--masque-sni` rotation across comma-separated Cloudflare hostnames or `auto`.
   - Can pass through corporate enterprise proxies and networks that block UDP/QUIC outright.
 - **Best For**: Heavily restricted Wi-Fi networks, hotel networks, and firewalls blocking UDP.
 
@@ -34,8 +36,8 @@ Aether provides multiple transport layers designed to bypass state-level deep pa
 - **Best For**: High-throughput links where WireGuard traffic is not throttled or fingerprinted by the ISP.
 
 ### 4. Gool (WireGuard in MASQUE)
-- **Carrier**: Nested WireGuard inside MASQUE HTTP/3.
-- **Mechanism**: The client establishes an outer MASQUE connection, then routes an inner WireGuard session through the HTTP/3 stream.
+- **Carrier**: Nested WireGuard inside MASQUE HTTP/3 (or HTTP/2).
+- **Mechanism**: The client establishes an outer MASQUE connection, then routes an inner WireGuard session through a public NAT64 gateway (`NL`, `GB`, `FI`, `US`) by default so Cloudflare places your exit in the NAT64 country (`--nat64 auto|off|NL,GB|<ipv6/96>`).
 - **Features**:
   - Outer traffic appears as regular HTTPS/QUIC traffic to Cloudflare edge nodes.
   - Defeats WireGuard protocol signatures while maintaining isolated inner encryption.
@@ -81,9 +83,9 @@ Psiphon circumvention can be used across three operational modes:
 
 ---
 
-## TLS 1.3 Fingerprint Evasion (Core v2.4.0)
+## TLS 1.3 Fingerprint Evasion & Certificate Verification (Core v2.5.0)
 
-Aether core `v2.4.0` introduces extensive BoringSSL TLS fingerprint evasion capabilities designed to defeat advanced deep packet inspection and SNI filtering.
+Aether core `v2.5.0` builds on BoringSSL TLS fingerprint evasion and enforces system root certificate verification for Zero Trust login and Tor bridge fetches by default (override with `--insecure` if needed; the MASQUE gateway always stays pinned). Upstream proxies (`--upstream`) now support authenticated local SOCKS5 proxies for Tor and fail closed rather than leaking direct when UDP drops.
 
 ### ClientHello Fragmentation
 - **Flag**: `--fragment` (boolean)

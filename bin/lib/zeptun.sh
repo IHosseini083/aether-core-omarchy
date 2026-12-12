@@ -11,11 +11,15 @@ zeptun_log() {
 
 # Protocols that run Tor (Arti) or spawn child helper binaries (lyrebird,
 # obfs4proxy, psiphon-tunnel-core) which do not inherit Aether's SO_MARK 0xff.
+# In v2.5.0, regional --handshake-via (e.g. DE) also spawns psiphon-tunnel-core.
 protocol_uses_helpers() {
   case "$PROTOCOL" in
     tor|tor-only|tor-reverse|psiphon|psiphon-only|psiphon-reverse) return 0 ;;
-    *) return 1 ;;
   esac
+  if [[ -n "${HANDSHAKE_VIA:-}" && "$HANDSHAKE_VIA" =~ ^[A-Za-z]{2}$ && "${H2:-0}" != "1" ]]; then
+    return 0
+  fi
+  return 1
 }
 
 # Render an atomic nftables ruleset that marks every non-loopback packet from
@@ -382,10 +386,10 @@ tun_egress_addr() {
   case "$PROTOCOL" in
     tor)     addr="${TOR_BIND:-127.0.0.1:1820}" ;;
     psiphon) addr="${PSIPHON_BIND:-127.0.0.1:1821}" ;;
-    *)       addr="127.0.0.1:${SOCKS_PORT}" ;;
+    *)       addr="$(format_socket_addr "${BIND_HOST:-127.0.0.1}" "${SOCKS_PORT:-1819}")" ;;
   esac
   [[ "$addr" == *:* ]] || addr="127.0.0.1:${addr}"
-  printf '%s' "$addr"
+  dialable_addr "$addr"
 }
 
 tun_egress_kind() {
@@ -622,7 +626,10 @@ EOF
 
 zeptun_spawn_async_start() {
   local log="$DATA_DIR/zeptun-spawn.log"
-  setsid "$CTL_BIN" system-route start >> "$log" 2>&1 < /dev/null &
+  (
+    close_inherited_lock_fds
+    exec setsid "$CTL_BIN" system-route start
+  ) >> "$log" 2>&1 < /dev/null &
   disown 2>/dev/null || true
 }
 
@@ -796,7 +803,10 @@ cmd_system_route_start() {
   zeptun_log "launching $zbin run -c $ZEPTUN_CONF"
 
   cd "$RUN_DIR"
-  "$zbin" run -c "$ZEPTUN_CONF" </dev/null >>"$ZEPTUN_LOG_FILE" 2>&1 &
+  (
+    close_inherited_lock_fds
+    exec "$zbin" run -c "$ZEPTUN_CONF"
+  ) </dev/null >>"$ZEPTUN_LOG_FILE" 2>&1 &
   local pid=$!
   printf '%s\n%s\n' "$pid" "$zbin" > "$ZEPTUN_PID_FILE"
   disown "$pid" 2>/dev/null || true

@@ -1,6 +1,6 @@
 # Aether & Zeptun Troubleshooting Guide
 
-Diagnostics procedures, common failure modes, capability configuration, and resolution steps for `cluvex.aether` (Aether `v2.4.0`, Zeptun `v1.1.3`).
+Diagnostics procedures, common failure modes, capability configuration, and resolution steps for `cluvex.aether` (Aether `v2.5.0`, Zeptun `v1.1.3`).
 
 ---
 

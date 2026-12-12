@@ -1,6 +1,6 @@
 # Zeptun System Routing Architecture & Limitations
 
-Documentation for system-wide TUN redirection with the Zeptun engine (`v1.1.3`) and Aether core (`v2.4.0`).
+Documentation for system-wide TUN redirection with the Zeptun engine (`v1.1.3`) and Aether core (`v2.5.0`).
 
 ---
 

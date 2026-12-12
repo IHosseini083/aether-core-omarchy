@@ -15,6 +15,9 @@ readonly -a CONFIG_SPECS=(
   "noize|NOIZE|NOIZE|enum|firewall|firewall,balanced,light,gfw,aggressive,off|core"
   "ip|IP_MODE|IP|enum|v4|v4,v6,dual|core"
   "h2|H2|H2|bool|0||core"
+  "handshake_via|HANDSHAKE_VIA|HANDSHAKE_VIA|string||handshake_via_spec|core"
+  "nat64|NAT64|NAT64|string|auto|nat64_spec|core"
+  "opener|OPENER|OPENER|enum|auto|auto,stun,quic-v2,off|core"
   "quick_reconnect|QUICK_RECONNECT|QUICK_RECONNECT|bool|1||core"
   "mark|MARK|MARK|bool|0||core"
   "no_quic_v2|NO_QUIC_V2|NO_QUIC_V2|bool|0||core"
@@ -31,6 +34,7 @@ readonly -a CONFIG_SPECS=(
   "extra_args|EXTRA_ARGS|EXTRA_ARGS|string||safe_args|core"
 
   # Network & Ports
+  "bind_host|BIND_HOST|BIND_HOST|string|127.0.0.1|bind_host_spec|egress"
   "socks_port|SOCKS_PORT|SOCKS_PORT|int|1819|1024..65535|egress"
   "http_proxy_port|HTTP_PROXY_PORT|HTTP_PROXY_PORT|int|0|0..65535|core"
   "dns|DNS|DNS|string|||core"
@@ -57,6 +61,7 @@ readonly -a CONFIG_SPECS=(
   "ech_dns|ECH_DNS|ECH_DNS|string|||core"
   "ech_domain|ECH_DOMAIN|ECH_DOMAIN|string|||core"
   "tls_verify|TLS_VERIFY|TLS_VERIFY|enum|auto|auto,1,0|core"
+  "insecure|INSECURE|INSECURE|bool|0||core"
   "tls_groups|TLS_GROUPS|TLS_GROUPS|string|||core"
   "tls_ciphers|TLS_CIPHERS|TLS_CIPHERS|string|||core"
   "tls13_ciphers|TLS13_CIPHERS|TLS13_CIPHERS|string|||core"
@@ -76,11 +81,11 @@ readonly -a CONFIG_SPECS=(
   "api_address|API_ADDRESS|API_ADDRESS|string|||core"
   "api_host|API_HOST|API_HOST|string|||core"
   "api_sni|API_SNI|API_SNI|string|||core"
-  "masque_sni|MASQUE_SNI|MASQUE_SNI|string|||core"
+  "masque_sni|MASQUE_SNI|MASQUE_SNI|string||masque_sni_spec|core"
 
   # Circumvention (Tor & Psiphon)
-  "tor_bind|TOR_BIND|TOR_BIND|string|||egress"
-  "tor_http|TOR_HTTP|TOR_HTTP|string|||core"
+  "tor_bind|TOR_BIND|TOR_BIND|string||socket_addr|egress"
+  "tor_http|TOR_HTTP|TOR_HTTP|string||socket_addr|core"
   "tor_dir|TOR_DIR|TOR_DIR|string|||core"
   "tor_bridges|TOR_BRIDGES|TOR_BRIDGES|enum||,on,off|core"
   "tor_bridge|TOR_BRIDGE|TOR_BRIDGE|string|||core"
@@ -92,8 +97,8 @@ readonly -a CONFIG_SPECS=(
   "tor_country|TOR_COUNTRY|TOR_COUNTRY|string|||core"
   "psiphon_mode|PSIPHON_MODE|PSIPHON_MODE|enum|auto|auto,cdn,direct|core"
   "psiphon_region|PSIPHON_REGION|PSIPHON_REGION|string|||core"
-  "psiphon_bind|PSIPHON_BIND|PSIPHON_BIND|string|||egress"
-  "psiphon_http|PSIPHON_HTTP|PSIPHON_HTTP|string|||core"
+  "psiphon_bind|PSIPHON_BIND|PSIPHON_BIND|string||socket_addr|egress"
+  "psiphon_http|PSIPHON_HTTP|PSIPHON_HTTP|string||socket_addr|core"
   "psiphon_config|PSIPHON_CONFIG|PSIPHON_CONFIG|string|||core"
   "psiphon_cdn_ips|PSIPHON_CDN_IPS|PSIPHON_CDN_IPS|string|||core"
   "psiphon_cdn_sni|PSIPHON_CDN_SNI|PSIPHON_CDN_SNI|string|||core"
@@ -218,6 +223,17 @@ normalize_config_value() {
       return 0
       ;;
     enum)
+      # Aether v2.5.0: --protocol warp / wireguard now selects WireGuard.
+      if [[ "$key" == "protocol" ]]; then
+        case "${val,,}" in
+          warp|wireguard) val="wg" ;;
+          wiw|warp-in-warp) val="gool" ;;
+          masque-in-masque) val="mim" ;;
+        esac
+      fi
+      if [[ "$key" == "opener" && ( -z "$val" || "${val,,}" == "none" ) ]]; then
+        [[ "${val,,}" == "none" ]] && val="off" || val="auto"
+      fi
       local allowed=",${constr},"
       if [[ "$allowed" == *",${val},"* ]]; then
         printf '%s' "$val"
@@ -252,10 +268,128 @@ normalize_config_value() {
               return 1
             fi
             local u_port="${val##*:}"
-            if [[ "$u_port" == "0" ]]; then
-              echo "Error: upstream port cannot be 0." >&2
+            if [[ ! "$u_port" =~ ^[0-9]+$ ]] || (( 10#$u_port < 1 || 10#$u_port > 65535 )); then
+              echo "Error: upstream port must be between 1 and 65535." >&2
               return 1
             fi
+          fi
+          ;;
+        handshake_via_spec)
+          val="${val#"${val%%[![:space:]]*}"}"
+          val="${val%"${val##*[![:space:]]}"}"
+          if [[ -n "$val" ]]; then
+            if [[ "$val" =~ ^[A-Za-z]{2}$ ]]; then
+              val="${val^^}"
+            elif [[ "$val" =~ ^(socks5|socks5h|http)://.+:[0-9]+$ ]]; then
+              local hv_port="${val##*:}"
+              if [[ ! "$hv_port" =~ ^[0-9]+$ ]] || (( 10#$hv_port < 1 || 10#$hv_port > 65535 )); then
+                echo "Error: handshake_via proxy port must be between 1 and 65535." >&2
+                return 1
+              fi
+            else
+              echo "Error: handshake_via must be a two-letter country code (e.g. DE) or a socks5:// / http:// proxy URL." >&2
+              return 1
+            fi
+          fi
+          ;;
+        nat64_spec)
+          val="${val#"${val%%[![:space:]]*}"}"
+          val="${val%"${val##*[![:space:]]}"}"
+          if [[ -z "$val" || "${val,,}" == "auto" ]]; then
+            val="auto"
+          elif [[ "${val,,}" == "off" ]]; then
+            val="off"
+          else
+            if [[ "$val" == ,* || "$val" == *, ]]; then
+              echo "Error: nat64 contains an empty entry." >&2
+              return 1
+            fi
+            local -a n64_parts=() n64_norm=()
+            local item trimmed upper
+            IFS=',' read -r -a n64_parts <<< "$val"
+            for item in "${n64_parts[@]}"; do
+              trimmed="${item#"${item%%[![:space:]]*}"}"
+              trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+              if [[ -z "$trimmed" ]]; then
+                echo "Error: nat64 contains an empty entry." >&2
+                return 1
+              fi
+              if [[ "$trimmed" =~ ^[A-Za-z]{2}$ ]]; then
+                upper="${trimmed^^}"
+                case "$upper" in
+                  NL|GB|FI|US) n64_norm+=("$upper") ;;
+                  *)
+                    echo "Error: Aether v2.5.0 has built-in NAT64 only in NL, GB, FI, US (got '$upper'); specify an IPv6 /96 prefix or use --handshake-via." >&2
+                    return 1
+                    ;;
+                esac
+              elif [[ "$trimmed" =~ ^\[?[0-9a-fA-F:]+\]?(/96)?$ && "$trimmed" == *:* ]]; then
+                local addr="${trimmed%/96}"
+                addr="${addr#\[}"
+                addr="${addr%\]}"
+                if ! is_valid_ip "$addr"; then
+                  echo "Error: nat64 entry '$trimmed' is not a valid IPv6 /96 prefix." >&2
+                  return 1
+                fi
+                n64_norm+=("${addr}/96")
+              else
+                echo "Error: nat64 must be 'auto', 'off', countries (NL, GB, FI, US), or IPv6 /96 prefixes." >&2
+                return 1
+              fi
+            done
+            val=$(IFS=','; echo "${n64_norm[*]}")
+          fi
+          ;;
+        masque_sni_spec)
+          val="${val#"${val%%[![:space:]]*}"}"
+          val="${val%"${val##*[![:space:]]}"}"
+          if [[ -z "$val" || "${val,,}" == "auto" ]]; then
+            [[ "${val,,}" == "auto" ]] && val="auto"
+          else
+            if [[ "$val" == ,* || "$val" == *, ]]; then
+              echo "Error: masque_sni contains an empty hostname." >&2
+              return 1
+            fi
+            local -a sni_parts=() sni_norm=()
+            local piece trimmed
+            IFS=',' read -r -a sni_parts <<< "$val"
+            for piece in "${sni_parts[@]}"; do
+              trimmed="${piece#"${piece%%[![:space:]]*}"}"
+              trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+              if [[ -z "$trimmed" ]]; then
+                echo "Error: masque_sni contains an empty hostname." >&2
+                return 1
+              fi
+              if [[ "${trimmed,,}" == "auto" ]]; then
+                echo "Error: masque_sni cannot mix 'auto' with explicit hostnames; 'auto' stands alone." >&2
+                return 1
+              fi
+              if [[ ! "$trimmed" =~ ^[A-Za-z0-9.-]+$ || "$trimmed" == .* || "$trimmed" == *. || "$trimmed" == *..* ]]; then
+                echo "Error: masque_sni entry '$trimmed' is not a valid hostname." >&2
+                return 1
+              fi
+              sni_norm+=("$trimmed")
+            done
+            val=$(IFS=','; echo "${sni_norm[*]}")
+          fi
+          ;;
+        bind_host_spec)
+          val="${val#"${val%%[![:space:]]*}"}"
+          val="${val%"${val##*[![:space:]]}"}"
+          [[ -z "$val" ]] && val="127.0.0.1"
+          val="${val#\[}"
+          val="${val%\]}"
+          if ! is_valid_ip "$val"; then
+            echo "Error: bind_host must be a valid IPv4 or IPv6 address (e.g. 127.0.0.1, 0.0.0.0, ::1)." >&2
+            return 1
+          fi
+          ;;
+        socket_addr)
+          val="${val#"${val%%[![:space:]]*}"}"
+          val="${val%"${val##*[![:space:]]}"}"
+          if [[ -n "$val" ]] && ! is_valid_socket_addr "$val"; then
+            echo "Error: $key must be a valid ip:port or [ipv6]:port address (e.g. 127.0.0.1:1820)." >&2
+            return 1
           fi
           ;;
         ech_spec)
@@ -313,12 +447,19 @@ load_config() {
     source "$CONFIG_FILE"
   fi
 
-  # Migrate legacy 1.x / 2.3 keys
+  # Migrate legacy 1.x / 2.3 / 2.4 keys
   if [[ -n "${AETHER_CFG_ENROLL_ADDRESS:-}" && -z "${AETHER_CFG_API_ADDRESS:-}" ]]; then
     AETHER_CFG_API_ADDRESS="$AETHER_CFG_ENROLL_ADDRESS"
   fi
   if [[ "${AETHER_CFG_API_FRAGMENT:-0}" == "1" && "${AETHER_CFG_FRAGMENT:-0}" == "0" ]]; then
     AETHER_CFG_FRAGMENT="1"
+  fi
+  # Aether v2.5.0: --protocol warp now means WireGuard, not MASQUE.
+  if [[ "${AETHER_CFG_PROTOCOL:-}" == "warp" || "${AETHER_CFG_PROTOCOL:-}" == "wireguard" ]]; then
+    AETHER_CFG_PROTOCOL="wg"
+  fi
+  if [[ "${AETHER_CFG_OPENER:-}" == "none" ]]; then
+    AETHER_CFG_OPENER="off"
   fi
 
   for row in "${CONFIG_SPECS[@]}"; do
@@ -439,6 +580,50 @@ apply_config_side_effects() {
   echo "$summary"
 }
 
+# Validate cross-option combinations matching Aether Core v2.5.0 rules so
+# incompatible configurations are rejected with actionable messages before
+# saving or launching the Core.
+validate_config_combination() {
+  local bind_addr
+  bind_addr=$(format_socket_addr "${BIND_HOST:-127.0.0.1}" "${SOCKS_PORT:-1819}")
+  if ! is_valid_socket_addr "$bind_addr"; then
+    echo "Error: invalid SOCKS5 bind address '${bind_addr}'." >&2
+    return 1
+  fi
+
+  if [[ -n "${HANDSHAKE_VIA:-}" ]]; then
+    if [[ "$H2" == "1" ]]; then
+      echo "Error: handshake_via requires HTTP/3 (QUIC) and cannot be combined with MASQUE HTTP/2 (--h2). Disable HTTP/2 or clear handshake_via." >&2
+      return 1
+    fi
+    case "$PROTOCOL" in
+      masque|gool|mim|tor|psiphon) ;;
+      *)
+        echo "Error: handshake_via requires an HTTP/3 MASQUE outer hop (masque, gool, mim, tor, or psiphon), not '${PROTOCOL}'." >&2
+        return 1
+        ;;
+    esac
+    if [[ "$IP_MODE" == "v6" ]]; then
+      echo "Error: handshake_via requires IPv4 gateways and cannot be used with IPv6-only mode (-6)." >&2
+      return 1
+    fi
+    if [[ "$HANDSHAKE_VIA" == *"://"* && -n "${UPSTREAM:-}" ]]; then
+      echo "Error: handshake_via with a proxy URL cannot be combined with an upstream proxy (--upstream)." >&2
+      return 1
+    fi
+    if [[ -n "${PEER:-}" && "$PEER" == \[*\]* ]]; then
+      echo "Error: handshake_via requires an IPv4 gateway; peer '${PEER}' is IPv6." >&2
+      return 1
+    fi
+    if [[ -n "${MIM_OUTER:-}" && "$MIM_OUTER" == \[*\]* ]]; then
+      echo "Error: handshake_via requires an IPv4 gateway; mim_outer '${MIM_OUTER}' is IPv6." >&2
+      return 1
+    fi
+  fi
+
+  return 0
+}
+
 cmd_set_config() {
   local key="${1:-}"
   local raw_val="${2:-}"
@@ -449,9 +634,14 @@ cmd_set_config() {
     return 1
   fi
 
-  local val
+  local val prev_val="${!SPEC_VAR:-}"
   val=$(normalize_config_value "$raw_val") || return 1
   printf -v "$SPEC_VAR" '%s' "$val"
+
+  if ! validate_config_combination; then
+    printf -v "$SPEC_VAR" '%s' "$prev_val"
+    return 1
+  fi
 
   if [[ "$SPEC_KEY" == "zeptun_bin" ]]; then
     rm -f "$RUN_DIR/zeptun.cache" 2>/dev/null || true
@@ -460,7 +650,11 @@ cmd_set_config() {
   save_config
 
   local display_val="$val"
-  [[ "$SPEC_TYPE" == "secret" && -n "$val" ]] && display_val="[REDACTED]"
+  if [[ "$SPEC_TYPE" == "secret" && -n "$val" ]]; then
+    display_val="[REDACTED]"
+  elif [[ "$SPEC_KEY" == "upstream" || "$SPEC_KEY" == "handshake_via" ]]; then
+    display_val="$(redact_url_creds "$val")"
+  fi
 
   local need_core=0 need_zeptun=0 need_egress=0 master_val=""
   case "$SPEC_SCOPE" in
@@ -485,7 +679,7 @@ cmd_set_many() {
   local pair key raw_val val
 
   # First pass: validate every pair before mutating anything.
-  local -a validated_vars=() validated_vals=()
+  local -a validated_vars=() validated_vals=() prev_vals=()
   for pair in "$@"; do
     if [[ "$pair" != *=* ]]; then
       echo "Error: expected key=value pair, got '$pair'." >&2
@@ -500,6 +694,7 @@ cmd_set_many() {
     val=$(normalize_config_value "$raw_val") || return 1
     validated_vars+=("$SPEC_VAR")
     validated_vals+=("$val")
+    prev_vals+=("${!SPEC_VAR:-}")
     updated_keys+=("$SPEC_KEY")
     case "$SPEC_SCOPE" in
       core)            need_core=1 ;;
@@ -509,11 +704,17 @@ cmd_set_many() {
     esac
   done
 
-  # Second pass: commit validated values and save once.
+  # Second pass: stage values, run cross-option validation, rollback on error.
   local i
   for (( i = 0; i < ${#validated_vars[@]}; i++ )); do
     printf -v "${validated_vars[$i]}" '%s' "${validated_vals[$i]}"
   done
+  if ! validate_config_combination; then
+    for (( i = 0; i < ${#validated_vars[@]}; i++ )); do
+      printf -v "${validated_vars[$i]}" '%s' "${prev_vals[$i]}"
+    done
+    return 1
+  fi
   save_config
 
   local joined
@@ -524,6 +725,9 @@ cmd_set_many() {
 cmd_set_protocol() {
   local proto="${1:-masque}"
   local h2="${2:-0}"
+  # If switching to a mode incompatible with handshake_via, clear handshake_via
+  # only when explicitly incompatible? No — never silently discard settings;
+  # let validate_config_combination fail with a clear explanation unless H2/proto matches!
   cmd_set_many "protocol=${proto}" "h2=${h2}"
 }
 
@@ -559,19 +763,20 @@ cmd_apply_preset() {
   case "$p" in
     default)
       cmd_set_many \
-        "protocol=masque" "h2=0" "scan=balanced" "noize=firewall" \
+        "protocol=masque" "h2=0" "handshake_via=" "opener=auto" "nat64=auto" \
+        "scan=balanced" "noize=firewall" \
         "fragment=0" "fragment_size=8-16" "fragment_delay=2-10" \
-        "ech=off" "ip=v4" >/dev/null
+        "ech=off" "ip=v4" "insecure=0" >/dev/null
       ;;
     stealth)
       cmd_set_many \
-        "protocol=masque" "h2=1" "scan=balanced" "noize=firewall" \
+        "protocol=masque" "h2=1" "handshake_via=" "scan=balanced" "noize=firewall" \
         "fragment=1" "fragment_size=8-16" "fragment_delay=2-10" \
         "ech=auto" "enable_ech_grease=1" >/dev/null
       ;;
     speed)
       cmd_set_many \
-        "protocol=masque" "h2=0" "scan=turbo" "noize=light" \
+        "protocol=masque" "h2=0" "scan=turbo" "noize=light" "opener=auto" \
         "fragment=0" "sysroute_udp_mode=udp" "sysroute_congestion=cubic" >/dev/null
       ;;
     tor_multihop)
@@ -603,7 +808,10 @@ cmd_export_config() {
 
   local content
   if (( redact == 1 )); then
-    content=$(sed -E 's/^(AETHER_CFG_ACCESS_(SECRET|TOKEN))=.*/\1=""/' "$CONFIG_FILE")
+    content=$(sed -E \
+      -e 's/^(AETHER_CFG_ACCESS_(SECRET|TOKEN))=.*/\1=""/' \
+      -e 's/^(AETHER_CFG_(UPSTREAM|HANDSHAKE_VIA)=.*:\/\/)[^\/@]+@/\1[REDACTED]@/' \
+      "$CONFIG_FILE")
   else
     content=$(cat "$CONFIG_FILE")
   fi
@@ -669,12 +877,27 @@ cmd_import_config() {
     fi
   done < "$source_file"
 
-  local tmp_cfg
+  local tmp_cfg backup_cfg=""
   tmp_cfg=$(mktemp "$CONFIG_DIR/.import.XXXXXX")
   chmod 600 "$tmp_cfg" 2>/dev/null || true
   cp "$source_file" "$tmp_cfg"
+  if [[ -f "$CONFIG_FILE" ]]; then
+    backup_cfg=$(mktemp "$CONFIG_DIR/.backup.XXXXXX")
+    chmod 600 "$backup_cfg" 2>/dev/null || true
+    cp "$CONFIG_FILE" "$backup_cfg"
+  fi
   mv -f "$tmp_cfg" "$CONFIG_FILE"
   load_config
+  if ! validate_config_combination; then
+    if [[ -n "$backup_cfg" && -f "$backup_cfg" ]]; then
+      mv -f "$backup_cfg" "$CONFIG_FILE"
+    else
+      rm -f "$CONFIG_FILE"
+    fi
+    load_config
+    return 1
+  fi
+  [[ -n "$backup_cfg" ]] && rm -f "$backup_cfg"
   save_config
   if is_running; then
     cmd_restart >/dev/null

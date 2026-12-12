@@ -1,7 +1,7 @@
 # Aether — Omarchy Shell Plugin
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/IHosseini083/aether-core-omarchy/main/preview.png" alt="Aether Omarchy shell plugin — popup control panel" width="550" />
+  <img src="https://raw.githubusercontent.com/IHosseini083/aether-core-omarchy/main/preview.png" alt="Aether Omarchy shell plugin — popup control panel" width="720" />
 </p>
 
 <p align="center">
@@ -32,29 +32,27 @@ The plugin talks to the Aether core through `bin/aether-ctl`. It can download th
 
 **Popup panel — Tunnel tab**
 
-- Real live status in the hero (`MASQUE HTTP/2 · FRA (DE) · TUN`), latency badge, click-to-copy Exit IP & local SOCKS5/HTTP proxy addresses, uptime, and live upload/download counters.
-- Quick **System-Wide Routing (TUN)** status strip and toggle right on the main tab.
-- Bordered transport selectors: **MASQUE** (QUIC / HTTP/2), **WireGuard**, **Gool**, **Gool Classic**, **MIM**, **Psiphon**, and **Tor** with contextual Psiphon/Tor mode cards.
-- Searchable **Exit Location** picker (`SearchableDropdown`) with presets (`Worldwide`, `Safe EU`, `Non-Censored`) and custom filter support.
-- Quick tuning for **Scan Mode** and **Obfuscation (Noize)**, plus one-click `Copy Env`, `Curl`, `Clear Cache`, and `Doctor`.
+- Wide, responsive horizontal desktop layout (`760px` target width collapsing cleanly to single-column on smaller displays) with a unified top header bar (live status badge, 4-tab switcher, quick Restart, and master toggle).
+- Authoritative 3-layer connection telemetry: **Process** (Alive/Stopped), **Tunnel** (Starting / Initializing / Scanning / Handshaking / Up / Reconnecting / Failed), and **Network** (end-to-end egress probe Verified / Unverified / Failed), plus latency badge, click-to-copy Exit IP & local SOCKS5/HTTP proxy addresses, uptime, and live upload/download counters.
+- Two-column workspace: transport selectors (**MASQUE QUIC/H2**, **WireGuard**, **Gool**, **Gool Classic**, **MIM**, **Psiphon**, **Tor**) + contextual **v2.5.0 HTTP/3 Opener (`--opener`), H3 Handshake Handoff (`--handshake-via`), and Gool NAT64 (`--nat64`)** controls on the left; **System-Wide Routing (TUN)** strip, searchable **Exit Location** picker, **Quick Tuning**, and utility buttons on the right.
 
 **Popup panel — Routing tab (optional system-wide routing)**
 
-- Single canonical home for all [Zeptun](https://github.com/Noisemux/zeptun) (`v1.1.3`) TUN controls — no settings duplicated across tabs.
+- Single canonical home for all [Zeptun](https://github.com/Noisemux/zeptun) (`v1.1.3`) TUN controls organized into a horizontal engine bar + two-column configuration panels.
 - Basic & Advanced routing tuning: profile, MTU, IPv6, strict leak protection, persistent auto-start, DNS mode & resolvers, Fake-IP, port 53 hijack, UDP carrier, TCP/IP stack, congestion control, nftables auto-redirect, TFO, offloads, async I/O backend, CIDR/UID exclusions, log level, and custom binary path.
-- **Tor & Psiphon Zero-Loopback Isolation**: Automatically runs Aether and child helpers (`psiphon-tunnel-core`, `lyrebird`, `obfs4proxy`) inside `aether.slice` with isolated `nftables` cgroup v2 marking (`fwmark 0xff`) + TUN source-IP masquerade, and enables Fake-IP TCP-only mode for Tor/Psiphon egress.
+- **Helper Zero-Loopback Isolation**: Automatically isolates Aether and child helpers (`psiphon-tunnel-core`, `lyrebird`, `obfs4proxy`, and regional `--handshake-via` Psiphon helpers) inside `aether.slice` with isolated `nftables` cgroup v2 marking (`fwmark 0xff`) + TUN source-IP masquerade.
 
 **Popup panel — Settings tab**
 
-- **Profile Presets**: 1-click profiles (`Default`, `Stealth`, `Speed`, `Tor`, `Psiphon`) with active preset & modified counter.
-- **Schema-Driven Search & Categories**: Live search searches both Basic and Advanced settings automatically across Core, Network, TLS 1.3, Bypass, Zero Trust, and Modified views, with per-field reset and Reset All.
-- **Cloudflare Zero Trust Enrollment**: Built-in interactive enrollment wizard (Email one-time code with persistent panel OTP banner, Browser JWT for SSO/IdP orgs, and headless Service Token) plus 1-click switching between Personal WARP and saved Zero Trust organizations.
+- **Horizontal Split Workspace**: Left category & preset rail paired with a responsive two-column settings grid.
+- **Draft & Batch Apply**: Edits stage locally with instant inline validation, cross-option compatibility checks, dynamic dependency enable/disable states, an unsaved changes bar (`Apply & Save` / `Cancel`), and atomic single-restart persistence.
+- **Cloudflare Zero Trust Enrollment**: Side-by-side organization switcher and interactive enrollment wizard (Email one-time code with persistent panel OTP banner, Browser JWT for SSO/IdP orgs, and headless Service Token) with v2.5.0 default certificate verification (`--insecure` override available).
 - **Core Manager**: Active binary, version, `CAP_NET_ADMIN` badge, 1-click update banner, discovered cores switcher, and config backup/restore.
 
 **Popup panel — Logs & Diagnostics tab**
 
-- Theme-adaptive plain-text log viewer (`Core Logs` / `Zeptun Logs`) with live line filter, auto-tail, copy, and clear.
-- **Structured Health Doctor**: Visual pass/warn/fail health cards for Aether Core, Zeptun Engine, PT Helpers, and Egress Probe, plus active CLI command preview and full report copy.
+- Theme-adaptive plain-text log viewer (`Core Logs` / `Zeptun Logs`) with live line filter, severity quick-filters (`All` / `Warn+` / `Errors`), auto-tail, copy, and clear.
+- **Structured Health Doctor**: 2x2 pass/warn/fail health grid for Aether Core, Zeptun Engine, PT Helpers, and Egress Probe, plus live session telemetry and redacted active CLI command preview.
 
 **Keyboard shortcuts**
 
@@ -103,7 +101,7 @@ If the bar widget doesn't pick up the change immediately, restart the Omarchy sh
 
 ## Core
 
-The plugin controls an Aether binary; it does not ship one. It is kept up-to-date with **Aether core v2.4.0** and **Zeptun v1.1.3**.
+The plugin controls an Aether binary; it does not ship one. It is kept up-to-date with **Aether core v2.5.0** and **Zeptun v1.1.3**.
 
 **Where the plugin looks for a core** (first match wins; each candidate is verified by running it with `--help` and checking for SOCKS5 output, so the unrelated `aether` theme tool is never mistaken for the core):
 

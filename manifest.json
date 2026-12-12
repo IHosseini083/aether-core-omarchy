@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "cluvex.aether",
   "name": "Aether",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "author": "iliya",
   "license": "MIT",
-  "description": "Omarchy bar controls for the Aether core (v2.4.0): MASQUE (QUIC/H2), WireGuard, Gool, MIM, Psiphon, Tor, Cloudflare Zero Trust enrollment, TLS 1.3 fingerprint evasion, live stats, searchable schema-driven settings, structured diagnostics, and Zeptun (v1.1.3) system-wide TUN routing with cgroup v2 loopback isolation.",
+  "description": "Omarchy bar controls for Aether Core v2.5.0: MASQUE (HTTP/3 & HTTP/2), H3 Handshake Handoff, STUN/QUICv2 Openers, Gool NAT64, WireGuard, MIM, Psiphon, Tor, Cloudflare Zero Trust enrollment, TLS 1.3 fingerprint evasion, authoritative connection lifecycle telemetry, and Zeptun v1.1.3 system-wide TUN routing.",
   "kinds": [
     "bar-widget"
   ],

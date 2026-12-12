@@ -14,16 +14,25 @@ Item {
 
   // Core status & metrics
   property bool statusLoaded: false
-  property string pluginVersion: "2.2.0"
+  property string pluginVersion: "2.3.0"
   property bool installed: false
   property string binary: ""
   property string binaryVersion: ""
-  property string corePinnedVersion: "v2.4.0"
+  property string corePinnedVersion: "v2.5.0"
   property bool coreUpdateAvailable: false
   property bool hasCapNetAdmin: false
   property var discoveredCores: []
   property bool running: false
+  property bool processAlive: false
   property string pid: ""
+  property bool tunnelEstablished: false
+  property bool connectivityVerified: false
+  property string connectionState: "disconnected"
+  property string stateDetail: ""
+  property string connectionError: ""
+  property string activePeer: ""
+  property string activeOpener: ""
+  property string activeNat64: ""
   property bool connected: false
 
   property string ip: ""
@@ -59,9 +68,62 @@ Item {
   property var config: Model.defaultConfigMap()
   property int configRevision: 0
 
+  // Persistent staged/draft settings (lives on Service so edits survive
+  // tab switches, scrolling, popup close/reopen, and failed save retries)
+  property var draftValues: ({})
+  property int draftRevision: 0
+  property int draftResetTick: 0
+  property bool savingDrafts: false
+
+  readonly property var draftKeys: {
+    var _d = draftRevision
+    return Object.keys(draftValues || {})
+  }
+  readonly property int draftCount: draftKeys.length
+  readonly property var effectiveConfig: {
+    var _r = configRevision
+    var _d = draftRevision
+    var merged = {}
+    var base = config || {}
+    for (var k in base) merged[k] = base[k]
+    for (var dk in draftValues) {
+      var item = Model.getSchemaItem(dk)
+      if (item && item.type === "boolean") {
+        merged[dk] = draftValues[dk] === true || draftValues[dk] === "1" || draftValues[dk] === 1
+      } else {
+        merged[dk] = draftValues[dk]
+      }
+    }
+    return merged
+  }
+  readonly property var draftErrors: {
+    var _d = draftRevision
+    var _r = configRevision
+    return Model.collectDraftErrors(draftValues, effectiveConfig)
+  }
+  readonly property int draftErrorCount: Object.keys(draftErrors || {}).length
+  readonly property string draftSummaryText: Model.formatDraftSummary(draftKeys)
+  readonly property bool hasSettingsDrafts: {
+    var _d = draftRevision
+    return Model.categoryHasDraft("all", draftValues)
+  }
+  readonly property bool hasRoutingDrafts: {
+    var _d = draftRevision
+    var keys = Object.keys(draftValues || {})
+    for (var i = 0; i < keys.length; i++) {
+      var item = Model.getSchemaItem(keys[i])
+      if (item && item.category === "routing") return true
+    }
+    return false
+  }
+
   // Frequently bound convenience aliases
   readonly property string protocol: String(config.protocol || "masque")
   readonly property bool h2: config.h2 === true
+  readonly property string handshakeVia: String(config.handshake_via || "")
+  readonly property string opener: String(config.opener || "auto")
+  readonly property string nat64: String(config.nat64 || "auto")
+  readonly property string bindHost: String(config.bind_host || "127.0.0.1")
   readonly property string scan: String(config.scan || "balanced")
   readonly property string noize: String(config.noize || "firewall")
   readonly property string exitLoc: String(config.exit_loc || "")
@@ -126,12 +188,24 @@ Item {
   })
 
   readonly property string protocolDisplay: Model.protocolLabel(protocol, h2)
+  readonly property var stateMeta: Model.connectionStateMeta(connectionState, installed, statusLoaded)
+  readonly property bool isTransitional: Model.isTransitionalState(connectionState)
   readonly property string statusSummary: {
     if (!statusLoaded) return "Checking status…"
     if (!installed) return "Aether core not found"
-    if (!running) return "Disconnected"
-    if (!connected) return "Connecting (" + protocolDisplay + ")…"
-    return protocolDisplay + " · " + Model.formatColo(colo, loc) + (zeptunState === "RUNNING" ? " · TUN" : "")
+    if (connectionState === "connected") {
+      return protocolDisplay + " · " + Model.formatColo(colo, loc) + (zeptunState === "RUNNING" ? " · TUN" : "")
+    }
+    if (connectionState === "failed") {
+      return "Failed: " + (connectionError || "Core exited unexpectedly")
+    }
+    if (connectionState === "degraded") {
+      return "Tunnel up · Probe failed (" + protocolDisplay + ")"
+    }
+    if (isTransitional) {
+      return stateMeta.label + " (" + protocolDisplay + ")…"
+    }
+    return "Disconnected"
   }
   readonly property string zeptunStatusSummary: Model.zeptunStateLabel(zeptunState, zeptunError, zeptunAvailable)
 
@@ -162,6 +236,7 @@ Item {
   property string _enrollStderr: ""
   property bool _enrollCanceled: false
   property var _actionQueue: []
+  property var _currentActionMeta: null
 
   function _appendBounded(current, chunk, withNewline) {
     if (current.length >= _maxOutputBytes) return current
@@ -217,20 +292,88 @@ Item {
   }
 
   // -----------------------------------------------------------------
+  // Staged Draft Settings (atomic batched save with error retention)
+  // -----------------------------------------------------------------
+  function _valuesEqualForKey(key, valA, valB) {
+    var item = Model.getSchemaItem(key)
+    if (item && item.type === "boolean") {
+      var bA = valA === true || valA === "1" || valA === 1 || valA === "true"
+      var bB = valB === true || valB === "1" || valB === 1 || valB === "true"
+      return bA === bB
+    }
+    return String(valA !== undefined && valA !== null ? valA : "") === String(valB !== undefined && valB !== null ? valB : "")
+  }
+
+  function stageDraft(key, val) {
+    if (!key) return
+    var next = {}
+    for (var k in draftValues) next[k] = draftValues[k]
+    var saved = settingValue(key)
+    if (_valuesEqualForKey(key, val, saved)) {
+      delete next[key]
+    } else {
+      next[key] = val
+    }
+    draftValues = next
+    draftRevision++
+  }
+
+  function revertDraftKey(key) {
+    if (!key || !Object.prototype.hasOwnProperty.call(draftValues || {}, key)) return
+    var next = {}
+    for (var k in draftValues) {
+      if (k !== key) next[k] = draftValues[k]
+    }
+    draftValues = next
+    draftRevision++
+    draftResetTick++
+  }
+
+  function discardDrafts() {
+    if (draftCount === 0 && !savingDrafts) return
+    draftValues = ({})
+    draftRevision++
+    draftResetTick++
+    if (lastError !== "") lastError = ""
+  }
+
+  function applyDrafts() {
+    if (draftCount === 0 || draftErrorCount > 0 || savingDrafts) return
+    var payload = {}
+    var count = 0
+    for (var k in draftValues) {
+      payload[k] = String(draftValues[k])
+      count++
+    }
+    if (count === 0) return
+    var args = ["set-many"]
+    for (var pk in payload) {
+      args.push(pk + "=" + payload[pk])
+    }
+    savingDrafts = true
+    runAction(
+      args,
+      "Saving " + count + (count === 1 ? " setting…" : " settings…"),
+      { isDraftSave: true, payload: payload, count: count }
+    )
+  }
+
+  // -----------------------------------------------------------------
   // Queued Actions — rapid clicks and multi-setting updates never drop
   // -----------------------------------------------------------------
-  function runAction(args, statusMsg) {
+  function runAction(args, statusMsg, meta) {
     if (actionProcess.running) {
       if (_actionQueue.length < 16) {
-        _actionQueue.push({ args: args, statusMsg: statusMsg })
+        _actionQueue.push({ args: args, statusMsg: statusMsg, meta: meta || null })
       }
       return
     }
-    _startAction(args, statusMsg)
+    _startAction(args, statusMsg, meta || null)
   }
 
-  function _startAction(args, statusMsg) {
+  function _startAction(args, statusMsg, meta) {
     actionInProgress = true
+    _currentActionMeta = meta || null
     actionStatus = statusMsg || "Applying…"
     lastError = ""
     _actionOutput = ""
@@ -243,7 +386,7 @@ Item {
   function _drainActionQueue() {
     if (_actionQueue.length === 0) return false
     var next = _actionQueue.shift()
-    _startAction(next.args, next.statusMsg)
+    _startAction(next.args, next.statusMsg, next.meta)
     return true
   }
 
@@ -531,7 +674,16 @@ Item {
         root.hasCapNetAdmin = data.has_cap_net_admin
         root.discoveredCores = data.discovered_cores
         root.running = data.running
+        root.processAlive = data.process_alive
         root.pid = data.pid
+        root.tunnelEstablished = data.tunnel_established
+        root.connectivityVerified = data.connectivity_verified
+        root.connectionState = data.connection_state
+        root.stateDetail = data.state_detail
+        root.connectionError = data.connection_error
+        root.activePeer = data.active_peer
+        root.activeOpener = data.active_opener
+        root.activeNat64 = data.active_nat64
         root.connected = data.connected
         if (!wasConnected && data.connected && root.lastError !== "") {
           root.lastError = ""
@@ -606,7 +758,56 @@ Item {
       onRead: function(line) { root.lastError = root._appendBounded(root.lastError, line, true) }
     }
     onExited: function(code) {
-      if (code === 0) {
+      var meta = root._currentActionMeta
+      root._currentActionMeta = null
+
+      if (meta && meta.isDraftSave) {
+        root.savingDrafts = false
+        if (code === 0) {
+          // Commit saved payload optimistically into config before clearing drafts
+          // so controls never flicker back to stale values while refresh() runs.
+          var updatedCfg = {}
+          var baseCfg = root.config || {}
+          for (var ck in baseCfg) updatedCfg[ck] = baseCfg[ck]
+          var pl = meta.payload || {}
+          for (var pk in pl) {
+            var item = Model.getSchemaItem(pk)
+            if (item && item.type === "boolean") {
+              updatedCfg[pk] = pl[pk] === "1" || pl[pk] === "true" || pl[pk] === true
+            } else if (item && item.type === "number") {
+              var num = Number(pl[pk])
+              updatedCfg[pk] = isFinite(num) ? num : pl[pk]
+            } else {
+              updatedCfg[pk] = pl[pk]
+            }
+          }
+          root.config = updatedCfg
+          root.configRevision++
+
+          // Remove only keys whose draft value matches what we just committed
+          // (in case the user kept editing another field while saving).
+          var remaining = {}
+          var currentDrafts = root.draftValues || {}
+          for (var dk in currentDrafts) {
+            if (!Object.prototype.hasOwnProperty.call(pl, dk)
+                || !root._valuesEqualForKey(dk, currentDrafts[dk], pl[dk])) {
+              remaining[dk] = currentDrafts[dk]
+            }
+          }
+          root.draftValues = remaining
+          root.draftRevision++
+          root.draftResetTick++
+
+          var savedN = meta.count || 1
+          root.actionStatus = "Saved " + savedN + (savedN === 1 ? " setting" : " settings")
+            + (root.running ? " · Tunnel reloaded" : "")
+          resetStatusTimer.restart()
+        } else {
+          // Preserve draftValues on failure so the user can fix and retry without losing edits.
+          if (root.lastError === "") root.lastError = root._actionOutput.trim() || "Failed to save settings"
+          root.actionStatus = ""
+        }
+      } else if (code === 0) {
         var out = root._actionOutput.trim()
         if (out.length > 0) root.actionStatus = out.split("\n").pop()
         resetStatusTimer.restart()
@@ -721,12 +922,13 @@ Item {
     }
   }
 
-  // Smart panel-aware polling: quiet when closed, responsive when open.
+  // Smart panel-aware & lifecycle-aware polling: fast during transitions
+  // (starting/scanning/handshaking/reconnecting), quiet when idle or closed.
   Timer {
     id: pollTimer
     interval: root.panelOpen
-      ? (root.running ? 5000 : 15000)
-      : (root.running ? 15000 : 30000)
+      ? (root.isTransitional ? 1800 : (root.running ? 5000 : 15000))
+      : (root.isTransitional ? 3500 : (root.running ? 15000 : 30000))
     running: true
     repeat: true
     onTriggered: {

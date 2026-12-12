@@ -1,6 +1,6 @@
 # Checksum-verified installation, upgrade, and removal for Aether Core and Zeptun.
 
-readonly AETHER_CORE_VERSION="v2.4.0"
+readonly AETHER_CORE_VERSION="v2.5.0"
 readonly AETHER_CORE_MAX_BYTES=$((64 * 1024 * 1024))
 
 readonly ZEPTUN_VERSION="v1.1.3"
@@ -8,9 +8,9 @@ readonly ZEPTUN_MAX_BYTES=$((8 * 1024 * 1024))
 
 core_expected_sha256() {
   case "$1" in
-    aether-linux-x86_64.tar.gz) echo "975e4efd46613ad51b7c62b2f5a73fc34fd9661cc15ed273ab816341bfcc2fd1" ;;
-    aether-linux-arm64.tar.gz)  echo "23a556b8ec0a234d6ed6517e7c9b9477e31889117f7b1958a382e9fa88c4bab8" ;;
-    aether-linux-armv7.tar.gz)  echo "5ce0214e18e52879059f664c29a69b8af5cf95b25ecb8905bf0667be3eb3d202" ;;
+    aether-linux-x86_64.tar.gz) echo "9568f2a608bc8807edd8e9730199905748b45cf4751d460570fa99045db74ca3" ;;
+    aether-linux-arm64.tar.gz)  echo "5ec83bc752b77d5413e6699ec1e4b734d6ceeded238be911a2dbd08f314cb679" ;;
+    aether-linux-armv7.tar.gz)  echo "4145bca3e4d439b8698f6055cabb43f60d44006fb9c3ee90f5068bd641075bb6" ;;
     *) return 1 ;;
   esac
 }
@@ -28,9 +28,9 @@ zeptun_expected_sha256() {
 download_verified_asset() {
   local url="$1" expected_sha="$2" max_bytes="$3" dest="$4"
   local dl_ok=0
-  if curl -fsSL --connect-timeout 5 -m 45 --max-filesize "$max_bytes" "$url" -o "$dest"; then
+  if curl -fsSL --connect-timeout 10 -m 300 --speed-time 30 --speed-limit 1024 --max-filesize "$max_bytes" "$url" -o "$dest"; then
     dl_ok=1
-  elif is_running && curl -fsSL --connect-timeout 5 -m 45 --max-filesize "$max_bytes" -x "socks5h://127.0.0.1:${SOCKS_PORT}" "$url" -o "$dest"; then
+  elif is_running && curl -fsSL --connect-timeout 10 -m 300 --speed-time 30 --speed-limit 1024 --max-filesize "$max_bytes" -x "socks5h://127.0.0.1:${SOCKS_PORT}" "$url" -o "$dest"; then
     echo "Downloaded via proxy fallback."
     dl_ok=1
   fi
@@ -287,7 +287,7 @@ cmd_zeptun_remove() {
 }
 
 cmd_update_cores() {
-  local updated=0
+  local updated=0 failed=0
   local zbin="$BIN_DIR/zeptun" abin="$BIN_DIR/aether"
 
   if [[ -f "$zbin" ]]; then
@@ -295,8 +295,11 @@ cmd_update_cores() {
     zver=$(get_zeptun_version "$zbin")
     if is_version_older "$zver" "$ZEPTUN_VERSION"; then
       echo "Upgrading managed Zeptun from $zver to $ZEPTUN_VERSION…"
-      cmd_zeptun_install
-      updated=1
+      if cmd_zeptun_install; then
+        updated=1
+      else
+        failed=1
+      fi
     else
       echo "Managed Zeptun is up to date ($zver)."
     fi
@@ -307,11 +310,18 @@ cmd_update_cores() {
     aver=$(get_binary_version "$abin")
     if is_version_older "$aver" "$AETHER_CORE_VERSION"; then
       echo "Upgrading managed Aether core from $aver to $AETHER_CORE_VERSION…"
-      cmd_install
-      updated=1
+      if cmd_install; then
+        updated=1
+      else
+        failed=1
+      fi
     else
       echo "Managed Aether core is up to date ($aver)."
     fi
+  fi
+
+  if (( failed != 0 )); then
+    return 1
   fi
 
   if (( updated == 0 )); then

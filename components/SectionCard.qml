@@ -15,7 +15,8 @@ BorderSurface {
   property color accent: Commons.Color.accent
   property color warningColor: Commons.Color.warning
   property color urgent: Commons.Color.urgent
-  property real cardPadding: Style.space(12)
+  property real cardPadding: Style.space(10)
+  property alias contentSpacing: body.spacing
 
   default property alias content: body.data
 
@@ -24,7 +25,7 @@ BorderSurface {
     : tone === "accent" ? accent
     : foreground
 
-  width: parent ? parent.width : implicitWidth
+  implicitWidth: body.implicitWidth + cardPadding * 2
   radius: Style.cornerRadius
   color: tone === "normal"
     ? Style.normalFillFor(foreground, accent)

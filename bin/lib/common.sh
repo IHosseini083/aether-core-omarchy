@@ -33,7 +33,21 @@ json_num() {
 
 # Serialize mutating CLI / watchdog invocations with a bounded advisory lock.
 # Uses a nested guard variable so internal re-entrant calls inside the same
-# process never deadlock on their own lockfile.
+# process never deadlock on their own lockfile, and tracks open lock FDs so
+# background daemons close them before exec (preventing daemon processes from
+# holding ctl.lock / zeptun.lock open for their entire lifetime).
+_AETHER_OPEN_LOCK_FDS=()
+
+close_inherited_lock_fds() {
+  local lfd
+  for lfd in "${_AETHER_OPEN_LOCK_FDS[@]:-}"; do
+    if [[ -n "$lfd" && "$lfd" =~ ^[0-9]+$ && -e "/dev/fd/$lfd" ]]; then
+      exec {lfd}>&-
+    fi
+  done
+  _AETHER_OPEN_LOCK_FDS=()
+}
+
 with_lock() {
   local lock_name="$1"
   shift
@@ -51,10 +65,17 @@ with_lock() {
     echo "Error: timed out waiting for ${lock_name} lock." >&2
     return 1
   fi
+  _AETHER_OPEN_LOCK_FDS+=("$fd")
   printf -v "$guard_var" '1'
   "$@" || rc=$?
   printf -v "$guard_var" '0'
   exec {fd}>&-
+  local -a kept=()
+  local existing
+  for existing in "${_AETHER_OPEN_LOCK_FDS[@]:-}"; do
+    [[ -n "$existing" && "$existing" != "$fd" ]] && kept+=("$existing")
+  done
+  _AETHER_OPEN_LOCK_FDS=("${kept[@]}")
   return "$rc"
 }
 
@@ -182,12 +203,82 @@ ensure_cap_net_admin() {
   has_cap_net_admin "$binary"
 }
 
+# Validate a bare IPv4 or IPv6 host address (without brackets or port).
+is_valid_ip() {
+  local ip="${1:-}"
+  if [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    local IFS='.' o
+    local -a octets=()
+    read -r -a octets <<< "$ip"
+    for o in "${octets[@]}"; do
+      (( 10#$o >= 0 && 10#$o <= 255 )) || return 1
+    done
+    return 0
+  fi
+  if [[ "$ip" == *:* && "$ip" =~ ^[0-9a-fA-F:]+$ && "$ip" != *:::* ]]; then
+    return 0
+  fi
+  return 1
+}
+
+# Validate a Rust SocketAddr-compatible ip:port or [ipv6]:port string (non-zero port).
+is_valid_socket_addr() {
+  local raw="${1:-}" host port
+  if [[ "$raw" =~ ^\[([0-9a-fA-F:]+)\]:([0-9]{1,5})$ ]]; then
+    host="${BASH_REMATCH[1]}"
+    port="${BASH_REMATCH[2]}"
+  elif [[ "$raw" =~ ^(([0-9]{1,3}\.){3}[0-9]{1,3}):([0-9]{1,5})$ ]]; then
+    host="${BASH_REMATCH[1]}"
+    port="${BASH_REMATCH[3]}"
+  else
+    return 1
+  fi
+  is_valid_ip "$host" || return 1
+  (( 10#$port >= 1 && 10#$port <= 65535 )) || return 1
+  return 0
+}
+
+# Format host + port as a valid SocketAddr (bracketing IPv6 addresses).
+format_socket_addr() {
+  local host="${1:-127.0.0.1}" port="${2:-1819}"
+  if [[ "$host" == *:* && "$host" != \[*\] ]]; then
+    printf '[%s]:%s' "$host" "$port"
+  else
+    printf '%s:%s' "$host" "$port"
+  fi
+}
+
+# Convert wildcard listen addresses (0.0.0.0, ::) into locally dialable loopback
+# endpoints, matching Aether v2.5.0's socks::dialable().
+dialable_addr() {
+  local addr="${1:-127.0.0.1:1819}"
+  if [[ "$addr" == 0.0.0.0:* ]]; then
+    printf '127.0.0.1:%s' "${addr#0.0.0.0:}"
+  elif [[ "$addr" == "[::]:"* ]]; then
+    printf '[::1]:%s' "${addr#\[::\]:}"
+  elif [[ "$addr" == ":::"* ]]; then
+    printf '[::1]:%s' "${addr#:::}"
+  else
+    printf '%s' "$addr"
+  fi
+}
+
+# Redact embedded user:pass@ credentials from proxy URLs before logging/displaying.
+redact_url_creds() {
+  local url="${1:-}"
+  if [[ "$url" =~ ^([A-Za-z0-9+.-]+://)[^/@]+@(.+)$ ]]; then
+    printf '%s[REDACTED]@%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  else
+    printf '%s' "$url"
+  fi
+}
+
 get_plugin_version() {
   local manifest="$PLUGIN_ROOT/manifest.json"
   if [[ -f "$manifest" ]]; then
     sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n1
   else
-    echo "2.2.0"
+    echo "2.3.0"
   fi
 }
 
@@ -206,10 +297,16 @@ sanitize_log_args() {
   local entry
   local sanitized=()
   local redact_next=0
+  local redact_url_next=0
   for entry in "$@"; do
     if (( redact_next == 1 )); then
       sanitized+=("[REDACTED]")
       redact_next=0
+      continue
+    fi
+    if (( redact_url_next == 1 )); then
+      sanitized+=("$(redact_url_creds "$entry")")
+      redact_url_next=0
       continue
     fi
     case "$entry" in
@@ -219,6 +316,13 @@ sanitize_log_args() {
         ;;
       --access-token=*|--access-secret=*|--access-id=*|--access-email=*)
         sanitized+=("${entry%%=*}=[REDACTED]")
+        ;;
+      --upstream|--handshake-via)
+        sanitized+=("$entry")
+        redact_url_next=1
+        ;;
+      --upstream=*|--handshake-via=*)
+        sanitized+=("${entry%%=*}=$(redact_url_creds "${entry#*=}")")
         ;;
       *)
         sanitized+=("$entry")

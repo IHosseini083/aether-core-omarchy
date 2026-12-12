@@ -148,9 +148,16 @@ is_running() {
 probe_trace() {
   local addr="${1:-127.0.0.1:${SOCKS_PORT}}"
   [[ "$addr" == *:* ]] || addr="127.0.0.1:${addr}"
-  local start_time end_time elapsed_ms trace
+  local start_time end_time elapsed_ms trace rc=0
   start_time=$(date +%s%N)
-  trace=$(curl -s --connect-timeout 2 -m 3 --max-filesize 65536 -x "socks5h://${addr}" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
+  trace=$(curl -s --connect-timeout 3 -m 5 --max-filesize 65536 -x "socks5h://${addr}" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null) || rc=$?
+  # Zero Trust Gateway TLS inspection can present an organization MITM CA not
+  # installed in the host root store (curl exit 60/77). Fall back to plain HTTP
+  # trace over the already-encrypted Aether tunnel in that case.
+  if [[ ( -z "$trace" || "$trace" != *"warp="* ) && ( "$rc" == "60" || "$rc" == "77" || -n "${TEAM:-}" ) ]]; then
+    start_time=$(date +%s%N)
+    trace=$(curl -s --connect-timeout 3 -m 5 --max-filesize 65536 -x "socks5h://${addr}" http://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
+  fi
   end_time=$(date +%s%N)
 
   if [[ -z "$trace" || "$trace" != *"warp="* ]]; then
@@ -170,32 +177,406 @@ invalidate_trace_cache() {
   rm -f "$TRACE_CACHE_FILE" 2>/dev/null || true
 }
 
+# Persistent core lifecycle state file to distinguish clean stops from
+# unexpected crashes and bind log analysis strictly to the current launch.
+CORE_STATE_FILE="$RUN_DIR/core.state"
+
+core_state_write() {
+  local intent="$1" pid="${2:-}" launch_line="${3:-0}" err="${4:-}"
+  local tmp_st
+  tmp_st=$(mktemp "$RUN_DIR/.core.state.XXXXXX" 2>/dev/null || true)
+  local body
+  body=$(printf 'intent=%s\npid=%s\nts=%s\nlaunch_line=%s\nerror=%s\n' \
+    "$intent" "$pid" "$(date +%s)" "${launch_line:-0}" "${err//$'\n'/ }")
+  if [[ -n "$tmp_st" ]]; then
+    printf '%s\n' "$body" > "$tmp_st"
+    chmod 600 "$tmp_st" 2>/dev/null || true
+    mv -f "$tmp_st" "$CORE_STATE_FILE" 2>/dev/null || rm -f "$tmp_st"
+  else
+    printf '%s\n' "$body" > "$CORE_STATE_FILE"
+  fi
+}
+
+core_state_read() {
+  C_INTENT="stopped" C_PID="" C_TS=0 C_LAUNCH_LINE=0 C_ERR=""
+  [[ -f "$CORE_STATE_FILE" ]] || return 0
+  local line key val
+  while IFS= read -r line; do
+    key="${line%%=*}"
+    val="${line#*=}"
+    case "$key" in
+      intent)      C_INTENT="$val" ;;
+      pid)         C_PID="$val" ;;
+      ts)          [[ "$val" =~ ^[0-9]+$ ]] && C_TS="$val" ;;
+      launch_line) [[ "$val" =~ ^[0-9]+$ ]] && C_LAUNCH_LINE="$val" ;;
+      error)       C_ERR="$val" ;;
+    esac
+  done < "$CORE_STATE_FILE"
+}
+
+# Translate raw technical Core error lines into concise user-facing guidance.
+translate_core_error() {
+  local raw="${1:-}"
+  local clean
+  clean=$(printf '%s' "$raw" | sed -E 's/\x1B\[[0-9;]*[mK]//g; s/^\[[^]]+\][[:space:]]*//; s/^(ERROR|WARN)[[:space:]]+[^:]+:[[:space:]]*//i; s/^Error:[[:space:]]*//i')
+  clean="${clean#"${clean%%[![:space:]]*}"}"
+  clean="${clean%"${clean##*[![:space:]]}"}"
+  if [[ -z "$clean" ]]; then
+    printf '%s' ""
+    return 0
+  fi
+  case "${clean,,}" in
+    *"address already in use"*)
+      printf 'Local proxy port is already in use by another process (%s).' "$clean" ;;
+    *"needs the psiphon-tunnel-core"*|*"psiphon"*not\ in*)
+      printf 'Psiphon helper binary (psiphon-tunnel-core) not found next to Aether or on PATH.' ;;
+    *"--handshake-via"*)
+      printf '%s' "$clean" ;;
+    *"--bind"*not\ an\ address*)
+      printf 'Invalid SOCKS5 bind address configured (%s).' "$clean" ;;
+    *"certificate"*|*"tls"*verify*|*"unknown issuer"*)
+      printf 'TLS certificate verification failed (%s). Check system CA roots or enable --insecure if required.' "$clean" ;;
+    *"upstream"*refused*|*"upstream"*silent*|*"upstream"*udp*)
+      printf 'Upstream proxy error: %s' "$clean" ;;
+    *)
+      printf '%s' "$clean" ;;
+  esac
+}
+
+# Analyze the current launch slice of aether.log in one pass to derive
+# authoritative tunnel lifecycle phase, milestones, peer, v2.5.0 metadata,
+# live traffic stats, and error telemetry.
+analyze_core_session() {
+  local proto="${1:-$PROTOCOL}"
+  local no_dc="${2:-$NO_DATA_CHECK}"
+  local launch_line="${3:-0}"
+
+  LOG_HAS_DATA="false"
+  LOG_PHASE="starting"
+  LOG_TUNNEL_UP="false"
+  LOG_DETAIL="Starting Aether core..."
+  LOG_ERROR=""
+  LOG_PEER=""
+  LOG_OPENER=""
+  LOG_SNI=""
+  LOG_NAT64=""
+  LOG_TRAFFIC_UP=""
+  LOG_TRAFFIC_DOWN=""
+  LOG_UPTIME=""
+
+  [[ -f "$LOG_FILE" ]] || return 0
+
+  local start_line=1
+  local last_launch
+  last_launch=$(grep -n "\[plugin\] Launching\|\[plugin\] Executing" "$LOG_FILE" 2>/dev/null | tail -n 1 | cut -d: -f1 || true)
+  if [[ -n "$last_launch" && "$last_launch" =~ ^[0-9]+$ ]]; then
+    start_line="$last_launch"
+  elif [[ "$launch_line" =~ ^[0-9]+$ && "$launch_line" -gt 1 ]]; then
+    local total_lines
+    total_lines=$(wc -l < "$LOG_FILE" 2>/dev/null || echo 0)
+    if (( launch_line <= total_lines )); then
+      start_line="$launch_line"
+    fi
+  fi
+
+  local parsed
+  parsed=$(tail -n +"$start_line" "$LOG_FILE" 2>/dev/null | awk -v proto="$proto" -v nodc="$no_dc" '
+    function strip_ansi(s) {
+      gsub(/\033\[[0-9;]*[mK]/, "", s)
+      return s
+    }
+    BEGIN {
+      has_data = 0
+      phase = "starting"
+      tunnel_up = 0
+      detail = "Starting Aether core..."
+      err = ""
+      peer = ""
+      opener = ""
+      sni = ""
+      nat64 = ""
+      up = ""
+      down = ""
+      uptime = ""
+      needs_inner = (proto == "gool" || proto == "gool-classic" || proto == "mim")
+      needs_tor = (proto == "tor" || proto == "tor-only")
+      needs_psiphon = (proto == "psiphon" || proto == "psiphon-only")
+      is_reverse = (proto == "tor-reverse" || proto == "psiphon-reverse")
+    }
+    {
+      line = strip_ansi($0)
+      if (line == "" || index(line, "[plugin] Launching") > 0 || index(line, "[plugin] Executing") > 0) next
+      has_data = 1
+      low = tolower(line)
+
+      # Live traffic counters ([=] up X down Y uptime Z)
+      if (index(line, "[=] up ") > 0 || index(line, "aether::stats") > 0) {
+        if (match(line, /up [0-9.]+ [A-Za-z]+/)) {
+          up = substr(line, RSTART + 3, RLENGTH - 3)
+        }
+        if (match(line, /down [0-9.]+ [A-Za-z]+/)) {
+          down = substr(line, RSTART + 5, RLENGTH - 5)
+        }
+        if (match(line, /uptime ([0-9]+d )?[0-9:]+/)) {
+          uptime = substr(line, RSTART + 7, RLENGTH - 7)
+        }
+        next
+      }
+
+      # Extract peer / opener / NAT64 / SNI metadata
+      if (match(line, /using cloudflare edge [0-9a-fA-F.:\[\]]+/)) {
+        peer = substr(line, RSTART + 22, RLENGTH - 22)
+      } else if (match(line, /using forced peer [0-9a-fA-F.:\[\]]+/)) {
+        peer = substr(line, RSTART + 18, RLENGTH - 18)
+      } else if (match(line, /MASQUE transport: [^ ]+ \([^)]+\) to [0-9a-fA-F.:\[\]]+/)) {
+        seg = substr(line, RSTART, RLENGTH)
+        sub(/^.* to /, "", seg)
+        peer = seg
+      } else if (match(line, /moved to this line, [^ ]+ -> [0-9a-fA-F.:\[\]]+/)) {
+        seg = substr(line, RSTART, RLENGTH)
+        sub(/^.*-> /, "", seg)
+        peer = seg
+      }
+
+      if (match(line, /behind the [a-z0-9+-]+ opener/)) {
+        opener = substr(line, RSTART + 11, RLENGTH - 18)
+      }
+      if (match(line, /wireguard to [^ ]+ \([A-Z][A-Z]\)/)) {
+        nat64 = substr(line, RSTART + 13, RLENGTH - 13)
+      }
+
+      # Fatal / Error lines
+      if (line ~ /^Error:/ || low ~ /\[error\]|listener cannot continue|cannot continue|failed to start|address already in use|bad listen|not an address|stopped before it was ready|unknown option/) {
+        err = line
+        if (tunnel_up == 0) {
+          phase = "failed"
+          detail = line
+        }
+        next
+      }
+
+      # Reconnecting / Tunnel Lost / HTTP 400 / Exit Rejected
+      if (low ~ /reconnecting|tunnel closed|tunnel ended|lost its tunnel|exit location changed|exit location .* rejected|trying again in|rescanning shortly|no usable .* found|refused connect-ip with status 400|status 400/) {
+        tunnel_up = 0
+        phase = "reconnecting"
+        if (low ~ /400/) {
+          detail = "HTTP/2 400 response; reconnecting..."
+        } else if (low ~ /exit location/) {
+          detail = "Exit country rejected; cycling gateway..."
+        } else if (low ~ /lost its tunnel/) {
+          detail = "Psiphon lost tunnel; reconnecting..."
+        } else if (low ~ /no usable|rescanning/) {
+          detail = "No usable gateway; rescanning..."
+        } else {
+          detail = "Tunnel interrupted; reconnecting..."
+        }
+        next
+      }
+
+      # Initializing stages
+      if (low ~ /aether v[0-9]|identity ready|registering|enrolling|ech config|ech off|bootstrapping tor|starting psiphon|waiting for the tunnel|tunnel will be dialled through/) {
+        if (tunnel_up == 0) {
+          if (low ~ /bootstrapping tor/) {
+            phase = "handshaking"
+            detail = "Bootstrapping Tor circuit..."
+          } else if (low ~ /\[handoff\] starting psiphon/) {
+            phase = "handshaking"
+            detail = "Starting Psiphon handoff helper..."
+          } else if (low ~ /starting psiphon/) {
+            phase = "handshaking"
+            detail = "Starting Psiphon tunnel..."
+          } else {
+            phase = "initializing"
+            detail = "Initializing identity and transport..."
+          }
+        }
+        next
+      }
+
+      # Scanning stages
+      if (low ~ /verifying cached|verifying the endpoint|retrying last known-good|scanning|candidate ok|wg candidate ok|found .* endpoints|reached target of|finalizing selection|scan deadline/) {
+        if (tunnel_up == 0) {
+          phase = "scanning"
+          if (low ~ /verifying cached|retrying last known-good/) {
+            detail = "Verifying cached gateway..."
+          } else if (low ~ /candidate ok/) {
+            detail = "Scanning gateways (candidates responding)..."
+          } else {
+            detail = "Scanning Cloudflare gateways..."
+          }
+        }
+        next
+      }
+
+      # Handshaking / Validating stages
+      if (low ~ /using cloudflare edge|using forced peer|masque transport:|establishing outer|establishing inner|validating masque|validating wireguard|connecting tcp|quic handshake|connect-ip request|wireguard to .* rides inside|\[handoff\] psiphon|trying a way out|psiphon reached a server/) {
+        if (tunnel_up == 0) {
+          phase = "handshaking"
+          if (low ~ /\[handoff\] quic handshake done/) {
+            detail = "Handoff QUIC complete; migrating to direct line..."
+          } else if (low ~ /\[handoff\]/) {
+            detail = "Performing remote QUIC handoff..."
+          } else if (low ~ /validating/) {
+            detail = "Validating tunnel data plane..."
+          } else if (low ~ /establishing inner|rides inside/) {
+            detail = "Establishing inner tunnel hop..."
+          } else if (low ~ /psiphon reached a server/) {
+            detail = "Psiphon server reached; finalizing..."
+          } else if (peer != "") {
+            detail = "Handshaking with " peer "..."
+          } else {
+            detail = "Establishing tunnel handshake..."
+          }
+        }
+        next
+      }
+
+      # Established milestones (protocol-aware so multi-hop never reports ready prematurely)
+      if (low ~ /gool ready:/) {
+        tunnel_up = 1
+        phase = "established"
+        detail = "Gool tunnel established"
+        err = ""
+        next
+      }
+      if (low ~ /masque-in-masque ready:/) {
+        tunnel_up = 1
+        phase = "established"
+        detail = "MIM tunnel established"
+        err = ""
+        next
+      }
+      if (low ~ /tor is ready/) {
+        if (is_reverse) {
+          phase = "scanning"
+          detail = "Tor carrier ready; dialing WARP..."
+        } else {
+          tunnel_up = 1
+          phase = "established"
+          detail = "Tor tunnel ready"
+          err = ""
+        }
+        next
+      }
+      if (low ~ /psiphon is ready/) {
+        if (is_reverse) {
+          phase = "scanning"
+          detail = "Psiphon carrier ready; dialing WARP..."
+        } else {
+          tunnel_up = 1
+          phase = "established"
+          detail = "Psiphon tunnel ready"
+          err = ""
+        }
+        next
+      }
+      if (low ~ /\[handoff\] moved to this line/) {
+        if (!needs_inner && !needs_tor && !needs_psiphon) {
+          tunnel_up = 1
+          phase = "established"
+          detail = "Handoff complete; direct line active"
+          err = ""
+        } else {
+          phase = "handshaking"
+          detail = "Outer handoff active; starting inner hop..."
+        }
+        next
+      }
+      if (low ~ /masque tunnel validated|\[h2\] tunnel validated|wireguard tunnel validated/) {
+        if (!needs_inner && !needs_tor && !needs_psiphon) {
+          tunnel_up = 1
+          phase = "established"
+          detail = "Tunnel data plane validated"
+          err = ""
+        } else if (needs_tor) {
+          phase = "handshaking"
+          detail = "WARP up; bootstrapping Tor..."
+        } else if (needs_psiphon) {
+          phase = "handshaking"
+          detail = "WARP up; starting Psiphon..."
+        } else {
+          phase = "handshaking"
+          detail = "Outer tunnel up; establishing inner hop..."
+        }
+        next
+      }
+      if (nodc == "1" && low ~ /connect-ip status: 200/) {
+        if (!needs_inner && !needs_tor && !needs_psiphon) {
+          tunnel_up = 1
+          phase = "established"
+          detail = "Tunnel connected (data check skipped)"
+          err = ""
+        }
+        next
+      }
+    }
+    END {
+      printf "has_data=%s\n", (has_data ? "true" : "false")
+      printf "phase=%s\n", phase
+      printf "tunnel_up=%s\n", (tunnel_up ? "true" : "false")
+      printf "detail=%s\n", detail
+      printf "error=%s\n", err
+      printf "peer=%s\n", peer
+      printf "opener=%s\n", opener
+      printf "sni=%s\n", sni
+      printf "nat64=%s\n", nat64
+      printf "up=%s\n", up
+      printf "down=%s\n", down
+      printf "uptime=%s\n", uptime
+    }
+  ')
+
+  local line k v
+  while IFS= read -r line; do
+    k="${line%%=*}"
+    v="${line#*=}"
+    case "$k" in
+      has_data)  LOG_HAS_DATA="$v" ;;
+      phase)     LOG_PHASE="$v" ;;
+      tunnel_up) LOG_TUNNEL_UP="$v" ;;
+      detail)    LOG_DETAIL="$v" ;;
+      error)     LOG_ERROR="$v" ;;
+      peer)      LOG_PEER="$v" ;;
+      opener)    LOG_OPENER="$v" ;;
+      sni)       LOG_SNI="$v" ;;
+      nat64)     LOG_NAT64="$v" ;;
+      up)        LOG_TRAFFIC_UP="$v" ;;
+      down)      LOG_TRAFFIC_DOWN="$v" ;;
+      uptime)    LOG_UPTIME="$v" ;;
+    esac
+  done <<< "$parsed"
+}
+
 probe_status_connection() {
   local mode="${1:-full}" # full | fast | fresh
+  local cur_pid="${2:-}"
   local egress kind
   egress=$(tun_egress_addr)
   kind=$(tun_egress_kind)
 
   PROBE_CONNECTED="false"
+  PROBE_VERIFIED="false"
+  PROBE_FAILED="false"
   PROBE_IP=""
   PROBE_COLO=""
   PROBE_LOC=""
   PROBE_WARP=""
   PROBE_LATENCY=0
 
-  local now mtime ttl=8
+  local now mtime ttl=10
   [[ "$mode" == "fast" ]] && ttl=30
   now=$(date +%s)
 
   if [[ "$mode" != "fresh" && -f "$TRACE_CACHE_FILE" ]]; then
     mtime=$(stat -c%Y "$TRACE_CACHE_FILE" 2>/dev/null || echo 0)
     if (( now - mtime < ttl )); then
-      local c_proto="" c_conn="false" c_ip="" c_colo="" c_loc="" c_warp="" c_lat="0"
+      local c_pid="" c_proto="" c_conn="false" c_ip="" c_colo="" c_loc="" c_warp="" c_lat="0"
       local line k v
       while IFS= read -r line; do
         k="${line%%=*}"
         v="${line#*=}"
         case "$k" in
+          pid)        c_pid="$v" ;;
           proto)      c_proto="$v" ;;
           connected)  c_conn="$v" ;;
           ip)         c_ip="$v" ;;
@@ -205,8 +586,11 @@ probe_status_connection() {
           latency_ms) c_lat="$v" ;;
         esac
       done < "$TRACE_CACHE_FILE"
-      if [[ "$c_proto" == "$PROTOCOL" ]]; then
+      # Only reuse cache for the exact same running process & protocol!
+      if [[ "$c_proto" == "$PROTOCOL" && -n "$cur_pid" && "$c_pid" == "$cur_pid" ]]; then
         PROBE_CONNECTED="$c_conn"
+        PROBE_VERIFIED="$c_conn"
+        [[ "$c_conn" != "true" ]] && PROBE_FAILED="true"
         PROBE_IP="$c_ip"
         PROBE_COLO="$c_colo"
         PROBE_LOC="$c_loc"
@@ -217,19 +601,13 @@ probe_status_connection() {
     fi
   fi
 
-  # In fast mode with no fresh cache, check if local SOCKS port is bound without
-  # making an external HTTPS request when panel is closed.
-  if [[ "$mode" == "fast" ]]; then
-    local port="${egress##*:}"
-    if command -v ss &>/dev/null && ss -tln 2>/dev/null | grep -q ":${port}[[:space:]]"; then
-      PROBE_CONNECTED="true"
-    fi
-    return 0
-  fi
-
+  # Never treat a bound local SOCKS socket (ss -tln) as connected: Aether binds
+  # its SOCKS listener at startup before scanning or handshaking. Perform an
+  # actual end-to-end probe through the egress endpoint.
   local trace_output
   if trace_output=$(probe_trace "$egress"); then
     PROBE_CONNECTED="true"
+    PROBE_VERIFIED="true"
     PROBE_IP=$(awk -F= '$1=="ip"{print $2}' <<< "$trace_output")
     PROBE_COLO=$(awk -F= '$1=="colo"{print $2}' <<< "$trace_output")
     PROBE_LOC=$(awk -F= '$1=="loc"{print $2}' <<< "$trace_output")
@@ -244,15 +622,21 @@ probe_status_connection() {
     end_time=$(date +%s%N)
     if [[ "$code" == "204" || "$code" == "200" ]]; then
       PROBE_CONNECTED="true"
+      PROBE_VERIFIED="true"
       PROBE_COLO="${kind^^}"
       PROBE_LATENCY=$(( (end_time - start_time) / 1000000 ))
+    else
+      PROBE_FAILED="true"
     fi
+  else
+    PROBE_FAILED="true"
   fi
 
   local tmp_trace
   tmp_trace=$(mktemp "$RUN_DIR/.trace.cache.XXXXXX" 2>/dev/null || true)
   if [[ -n "$tmp_trace" ]]; then
     {
+      printf 'pid=%s\n' "$cur_pid"
       printf 'proto=%s\n' "$PROTOCOL"
       printf 'connected=%s\n' "$PROBE_CONNECTED"
       printf 'ip=%s\n' "$PROBE_IP"
@@ -286,6 +670,7 @@ build_args() {
       uses_masque=1
       uses_wg=1
       [[ -n "$GOOL_PEER" ]] && args+=("--gool-peer" "$GOOL_PEER")
+      [[ -n "${NAT64:-}" && "${NAT64}" != "auto" ]] && args+=("--nat64" "$NAT64")
       [[ -n "$WIW_OUTER" ]] && args+=("--wiw-outer" "$WIW_OUTER")
       [[ -n "$WIW_INNER" ]] && args+=("--wiw-inner" "$WIW_INNER")
       ;;
@@ -326,7 +711,12 @@ build_args() {
       args+=("--h2")
       [[ -n "$H2_PEER" ]] && args+=("--h2-peer" "$H2_PEER")
     else
-      [[ "$NO_QUIC_V2" == "1" ]] && args+=("--no-quic-v2")
+      if [[ -n "${OPENER:-}" && "${OPENER}" != "auto" ]]; then
+        args+=("--opener" "$OPENER")
+      elif [[ "$NO_QUIC_V2" == "1" ]]; then
+        args+=("--no-quic-v2")
+      fi
+      [[ -n "${HANDSHAKE_VIA:-}" ]] && args+=("--handshake-via" "$HANDSHAKE_VIA")
     fi
     [[ -n "$STARTUP_SECS" ]] && args+=("--startup-secs" "$STARTUP_SECS")
   fi
@@ -357,8 +747,12 @@ build_args() {
   esac
 
   [[ -n "$PEER" ]] && args+=("--peer" "$PEER")
-  args+=("--bind" "127.0.0.1:${SOCKS_PORT}")
-  [[ "$HTTP_PROXY_PORT" != "0" && -n "$HTTP_PROXY_PORT" ]] && args+=("--http-proxy" "127.0.0.1:${HTTP_PROXY_PORT}")
+  local bind_addr
+  bind_addr=$(format_socket_addr "${BIND_HOST:-127.0.0.1}" "${SOCKS_PORT:-1819}")
+  args+=("--bind" "$bind_addr")
+  if [[ "$HTTP_PROXY_PORT" != "0" && -n "$HTTP_PROXY_PORT" ]]; then
+    args+=("--http-proxy" "$(format_socket_addr "${BIND_HOST:-127.0.0.1}" "$HTTP_PROXY_PORT")")
+  fi
   [[ -n "$UPSTREAM" ]] && args+=("--upstream" "$UPSTREAM")
   [[ "$NO_DATA_CHECK" == "1" ]] && args+=("--no-data-check")
   [[ -n "$DNS" ]] && args+=("--dns" "$DNS")
@@ -431,9 +825,10 @@ build_args() {
   [[ -n "$API_ADDRESS" ]] && args+=("--api-address" "$API_ADDRESS")
   [[ -n "$API_HOST" ]] && args+=("--api-host" "$API_HOST")
   [[ -n "$API_SNI" ]] && args+=("--api-sni" "$API_SNI")
-  [[ -n "$MASQUE_SNI" ]] && args+=("--masque-sni" "$MASQUE_SNI")
+  [[ -n "$MASQUE_SNI" && "$MASQUE_SNI" != "auto" ]] && args+=("--masque-sni" "$MASQUE_SNI")
 
   [[ "$TLS_VERIFY" == "1" ]] && args+=("--tls-verify")
+  [[ "${INSECURE:-0}" == "1" ]] && args+=("--insecure")
   [[ -n "$TLS_CIPHERS" ]] && args+=("--tls-ciphers" "$TLS_CIPHERS")
   [[ -n "$TLS13_CIPHERS" ]] && args+=("--tls13-ciphers" "$TLS13_CIPHERS")
   [[ -n "$TLS_GROUPS" ]] && args+=("--tls-groups" "$TLS_GROUPS")
@@ -708,6 +1103,7 @@ cmd_enroll() {
     [[ -n "$FRAGMENT_DELAY" && "$FRAGMENT_DELAY" != "2-10" ]] && enroll_args+=("--fragment-delay" "$FRAGMENT_DELAY")
   fi
   [[ "$TLS_VERIFY" == "1" ]] && enroll_args+=("--tls-verify")
+  [[ "${INSECURE:-0}" == "1" ]] && enroll_args+=("--insecure")
   [[ -n "$LOG_LEVEL" ]] && enroll_args+=("--log-level" "$LOG_LEVEL")
 
   echo "[$(date -Iseconds)] [plugin] Enrolling Zero Trust team '$norm_team' via $method" >> "$LOG_FILE"
@@ -777,6 +1173,10 @@ cmd_start() {
     return 0
   fi
 
+  if ! validate_config_combination; then
+    return 1
+  fi
+
   if [[ -n "$TEAM" ]] && ! is_team_enrolled "$TEAM"; then
     if [[ -z "$ACCESS_TOKEN" && ( -z "$ACCESS_ID" || -z "$ACCESS_SECRET" ) ]]; then
       echo "Zero Trust team '${TEAM}' is not enrolled yet. Open Settings → Zero Trust to complete email code sign-in (or run: aether-ctl enroll)." >&2
@@ -795,24 +1195,35 @@ cmd_start() {
 
   mapfile -t ARGS < <(build_args "$bin")
   echo "[$(date -Iseconds)] [plugin] Launching $bin $(sanitize_log_args "${ARGS[@]}")" >> "$LOG_FILE"
+  local launch_line=1
+  launch_line=$(wc -l < "$LOG_FILE" 2>/dev/null || echo 1)
 
   setup_core_env
   cd "$RUN_DIR"
   if can_use_systemd_user_scope; then
-    setsid systemd-run --user --scope --slice="$AETHER_CGROUP_SLICE" --quiet -- "$bin" "${ARGS[@]}" </dev/null >>"$LOG_FILE" 2>&1 &
+    (
+      close_inherited_lock_fds
+      exec setsid systemd-run --user --scope --slice="$AETHER_CGROUP_SLICE" --quiet -- "$bin" "${ARGS[@]}"
+    ) </dev/null >>"$LOG_FILE" 2>&1 &
   else
-    setsid "$bin" "${ARGS[@]}" </dev/null >>"$LOG_FILE" 2>&1 &
+    (
+      close_inherited_lock_fds
+      exec setsid "$bin" "${ARGS[@]}"
+    ) </dev/null >>"$LOG_FILE" 2>&1 &
   fi
   local pid=$!
   printf '%s\n%s\n' "$pid" "$bin" > "$PID_FILE"
+  core_state_write "running" "$pid" "$launch_line" ""
   disown "$pid" 2>/dev/null || true
 
   sleep 0.6
   if ! kill -0 "$pid" 2>/dev/null; then
-    local err
-    err=$(tail -n 6 "$LOG_FILE" 2>/dev/null | grep -iE "error|denied|failed|cannot" | head -n1 || true)
-    [[ -z "$err" ]] && err=$(tail -n 2 "$LOG_FILE" 2>/dev/null | head -n1 || true)
+    local err raw_err
+    raw_err=$(tail -n +"$launch_line" "$LOG_FILE" 2>/dev/null | grep -iE "error|denied|failed|cannot|unknown option|not an address|not in" | tail -n1 || true)
+    [[ -z "$raw_err" ]] && raw_err=$(tail -n 2 "$LOG_FILE" 2>/dev/null | tail -n1 || true)
+    err=$(translate_core_error "$raw_err")
     rm -f "$PID_FILE"
+    core_state_write "failed" "" "$launch_line" "${err:-process terminated immediately}"
     echo "Failed to start: ${err:-process terminated immediately}" >&2
     return 1
   fi
@@ -826,6 +1237,8 @@ cmd_stop() {
   local keep_sysroute=0
   [[ "${1:-}" == "--keep-sysroute" ]] && keep_sysroute=1
 
+  core_state_read
+  core_state_write "stopping" "${C_PID:-}" "${C_LAUNCH_LINE:-0}" ""
   invalidate_trace_cache
 
   zeptun_state_read
@@ -844,6 +1257,7 @@ cmd_stop() {
   if has_systemd_service && systemctl --user is-active --quiet aether 2>/dev/null; then
     systemctl --user stop aether
     rm -f "$PID_FILE"
+    core_state_write "stopped" "" "" ""
     echo "Stopped Aether."
     return 0
   fi
@@ -877,6 +1291,7 @@ cmd_stop() {
     done <<< "$rogue"
   fi
 
+  core_state_write "stopped" "" "" ""
   echo "Stopped Aether."
 }
 
@@ -972,42 +1387,107 @@ cmd_status() {
     pid=$(get_running_pid || true)
   fi
 
+  core_state_read
+  analyze_core_session "$PROTOCOL" "$NO_DATA_CHECK" "${C_LAUNCH_LINE:-0}"
+
+  local conn_state="disconnected" state_detail="" conn_error=""
+  local tunnel_established="false" connectivity_verified="false"
   PROBE_CONNECTED="false"
+  PROBE_VERIFIED="false"
+  PROBE_FAILED="false"
   PROBE_IP=""
   PROBE_COLO=""
   PROBE_LOC=""
   PROBE_WARP=""
   PROBE_LATENCY=0
+
   if [[ "$running" == "true" ]]; then
-    probe_status_connection "$mode"
+    # Synchronize core.state if an external process (e.g. systemd) is running
+    if [[ "$C_INTENT" != "running" && "$C_INTENT" != "stopping" ]]; then
+      core_state_write "running" "$pid" "${C_LAUNCH_LINE:-0}" ""
+    fi
+
+    if [[ "$C_INTENT" == "stopping" ]]; then
+      conn_state="stopping"
+      state_detail="Stopping Aether core..."
+    elif [[ "$LOG_TUNNEL_UP" == "true" ]]; then
+      tunnel_established="true"
+      probe_status_connection "$mode" "$pid"
+      if [[ "$PROBE_VERIFIED" == "true" ]]; then
+        connectivity_verified="true"
+        conn_state="connected"
+        state_detail="${LOG_DETAIL:-Tunnel verified}"
+      elif [[ "$PROBE_FAILED" == "true" ]]; then
+        conn_state="degraded"
+        state_detail="Tunnel established, but egress network probe failed"
+      else
+        conn_state="verifying"
+        state_detail="Tunnel established; verifying connectivity..."
+      fi
+    elif [[ "$LOG_HAS_DATA" == "false" ]]; then
+      # Logs cleared while running or external service without plugin log file:
+      # probe directly to determine real connectivity truthfully.
+      probe_status_connection "$mode" "$pid"
+      if [[ "$PROBE_VERIFIED" == "true" ]]; then
+        tunnel_established="true"
+        connectivity_verified="true"
+        conn_state="connected"
+        state_detail="Tunnel verified via egress probe"
+      else
+        local now_ts
+        now_ts=$(date +%s)
+        if (( C_TS > 0 && now_ts - C_TS < 12 )); then
+          conn_state="starting"
+          state_detail="Starting Aether core..."
+        else
+          conn_state="handshaking"
+          state_detail="Waiting for tunnel establishment..."
+        fi
+      fi
+    else
+      # Process is alive, logs show active lifecycle stage before tunnel up
+      conn_state="$LOG_PHASE"
+      [[ "$conn_state" == "established" ]] && conn_state="verifying"
+      [[ "$conn_state" == "failed" ]] && conn_state="reconnecting"
+      state_detail="$LOG_DETAIL"
+      [[ -n "$LOG_ERROR" ]] && conn_error=$(translate_core_error "$LOG_ERROR")
+    fi
+  else
+    # Process is NOT running — clean up stale PID file if present and detect unexpected exits
+    rm -f "$PID_FILE" 2>/dev/null || true
+    local now_ts
+    now_ts=$(date +%s)
+    if [[ "$C_INTENT" == "stopping" && $(( now_ts - C_TS )) -lt 15 ]]; then
+      conn_state="stopping"
+      state_detail="Stopping Aether core..."
+    elif [[ "$C_INTENT" == "running" || "$C_INTENT" == "failed" ]]; then
+      conn_state="failed"
+      local raw_fail="${C_ERR:-$LOG_ERROR}"
+      if [[ -n "$raw_fail" ]]; then
+        conn_error=$(translate_core_error "$raw_fail")
+      else
+        conn_error="Aether core exited unexpectedly. Check Core Logs for details."
+      fi
+      state_detail="$conn_error"
+      if [[ "$C_INTENT" == "running" ]]; then
+        core_state_write "failed" "" "${C_LAUNCH_LINE:-0}" "$conn_error"
+      fi
+    else
+      conn_state="disconnected"
+      state_detail="Disconnected"
+    fi
   fi
 
   local traffic_up="" traffic_down="" uptime=""
   if [[ "$running" == "true" ]]; then
-    traffic_up="0 B"
-    traffic_down="0 B"
-    if [[ -n "$pid" ]]; then
+    traffic_up="${LOG_TRAFFIC_UP:-0 B}"
+    traffic_down="${LOG_TRAFFIC_DOWN:-0 B}"
+    if [[ -n "$LOG_UPTIME" ]]; then
+      uptime="$LOG_UPTIME"
+    elif [[ -n "$pid" ]]; then
       local ps_etime
       ps_etime=$(ps -p "$pid" -o etime= 2>/dev/null | tr -d ' ' || true)
       [[ -n "$ps_etime" ]] && uptime="$ps_etime"
-    fi
-    if [[ -f "$LOG_FILE" ]]; then
-      local last_launch last_stat=""
-      last_launch=$(grep -n "\[plugin\] Launching" "$LOG_FILE" 2>/dev/null | tail -n 1 | cut -d: -f1 || true)
-      if [[ -n "$last_launch" ]]; then
-        last_stat=$(tail -n +"$last_launch" "$LOG_FILE" 2>/dev/null | grep -a "aether::stats" | tail -n 1 || true)
-      else
-        last_stat=$(grep -a "aether::stats" "$LOG_FILE" 2>/dev/null | tail -n 1 || true)
-      fi
-      if [[ -n "$last_stat" ]]; then
-        local u_val d_val up_s
-        u_val=$(sed -n 's/.*up \([0-9.]* [A-Za-z]*\) down.*/\1/p' <<< "$last_stat")
-        d_val=$(sed -n 's/.*down \([0-9.]* [A-Za-z]*\) uptime.*/\1/p' <<< "$last_stat")
-        up_s=$(sed -n 's/.*uptime \([0-9:]*\).*/\1/p' <<< "$last_stat")
-        [[ -n "$u_val" ]] && traffic_up="$u_val"
-        [[ -n "$d_val" ]] && traffic_down="$d_val"
-        [[ -n "$up_s" ]] && uptime="$up_s"
-      fi
     fi
   fi
 
@@ -1084,8 +1564,17 @@ cmd_status() {
   printf '  "core_update_available": %s,\n' "$core_update"
   printf '  "has_cap_net_admin": %s,\n' "$has_cap"
   printf '  "running": %s,\n' "$running"
+  printf '  "process_alive": %s,\n' "$running"
   printf '  "pid": %s,\n' "$(json_str "$pid")"
-  printf '  "connected": %s,\n' "$PROBE_CONNECTED"
+  printf '  "tunnel_established": %s,\n' "$tunnel_established"
+  printf '  "connectivity_verified": %s,\n' "$connectivity_verified"
+  printf '  "connection_state": %s,\n' "$(json_str "$conn_state")"
+  printf '  "state_detail": %s,\n' "$(json_str "$state_detail")"
+  printf '  "connection_error": %s,\n' "$(json_str "$conn_error")"
+  printf '  "active_peer": %s,\n' "$(json_str "$LOG_PEER")"
+  printf '  "active_opener": %s,\n' "$(json_str "$LOG_OPENER")"
+  printf '  "active_nat64": %s,\n' "$(json_str "$LOG_NAT64")"
+  printf '  "connected": %s,\n' "$( [[ "$conn_state" == "connected" ]] && echo true || echo false )"
   printf '  "ip": %s,\n' "$(json_str "$PROBE_IP")"
   printf '  "colo": %s,\n' "$(json_str "$PROBE_COLO")"
   printf '  "loc": %s,\n' "$(json_str "$PROBE_LOC")"

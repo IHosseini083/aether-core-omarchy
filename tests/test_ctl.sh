@@ -412,5 +412,244 @@ assert_eq "unenroll removes team from list" "" "$("$CTL" teams)"
 ZT_STATUS_AFTER="$("$CTL" status --fast)"
 assert_eq "status reports team_enrolled=false after unenroll" "false" "$(jq -r '.team_enrolled' <<< "$ZT_STATUS_AFTER")"
 
+# 20. Aether Core v2.5.0 compatibility: --handshake-via, --nat64, --opener, multi --masque-sni, --insecure, --bind, warp->wg migration, credential redaction
+"$CTL" reset all >/dev/null
+"$CTL" set protocol warp >/dev/null
+assert_eq "v2.5.0 protocol=warp maps to wg" "wg" "$("$CTL" get protocol)"
+"$CTL" set protocol masque >/dev/null
+
+# --opener
+"$CTL" set opener stun >/dev/null
+assert_eq "opener set to stun" "stun" "$("$CTL" get opener)"
+assert_contains "command emits --opener stun" "--opener stun" "$("$CTL" command)"
+"$CTL" set opener off >/dev/null
+assert_contains "command emits --opener off" "--opener off" "$("$CTL" command)"
+"$CTL" set opener auto >/dev/null
+assert_fails "opener rejects invalid value" "$CTL" set opener bogus
+
+# --handshake-via & cross-option incompatibilities
+"$CTL" set handshake_via de >/dev/null
+assert_eq "handshake_via normalizes country code to uppercase" "DE" "$("$CTL" get handshake_via)"
+assert_contains "command emits --handshake-via DE" "--handshake-via DE" "$("$CTL" command)"
+assert_fails "handshake_via rejects h2=1" "$CTL" set h2 1
+assert_fails "handshake_via rejects ip=v6" "$CTL" set ip v6
+assert_fails "handshake_via rejects wg protocol" "$CTL" set protocol wg
+assert_fails "handshake_via rejects invalid token" "$CTL" set handshake_via "not-a-country"
+"$CTL" set handshake_via "socks5://alice:supersecret@127.0.0.1:9050" >/dev/null
+assert_fails "handshake_via proxy rejects upstream combination" "$CTL" set upstream "socks5://127.0.0.1:1080"
+CMD_HV_REDACTED="$("$CTL" command)"
+if [[ "$CMD_HV_REDACTED" == *"supersecret"* ]]; then
+  echo "FAIL: command preview leaked handshake_via proxy password" >&2
+  FAIL=$((FAIL + 1))
+else
+  PASS=$((PASS + 1))
+fi
+assert_contains "command redacts handshake_via credentials" "socks5://\\[REDACTED\\]@127.0.0.1:9050" "$CMD_HV_REDACTED"
+"$CTL" set handshake_via "" >/dev/null
+
+# Upstream credential redaction
+"$CTL" set upstream "socks5://bob:topsecret@127.0.0.1:1080" >/dev/null
+CMD_UP_REDACTED="$("$CTL" command)"
+if [[ "$CMD_UP_REDACTED" == *"topsecret"* ]]; then
+  echo "FAIL: command preview leaked upstream proxy password" >&2
+  FAIL=$((FAIL + 1))
+else
+  PASS=$((PASS + 1))
+fi
+assert_contains "command redacts upstream credentials" "socks5://\\[REDACTED\\]@127.0.0.1:1080" "$CMD_UP_REDACTED"
+"$CTL" set upstream "" >/dev/null
+
+# --nat64 (only emitted for gool)
+"$CTL" set-many protocol=gool nat64=gb,nl >/dev/null
+assert_eq "nat64 normalizes country list" "GB,NL" "$("$CTL" get nat64)"
+assert_contains "gool emits --nat64 GB,NL" '--nat64 GB\,NL' "$("$CTL" command)"
+"$CTL" set nat64 "2a00:1098:2b::1:0:0/96" >/dev/null
+assert_eq "nat64 accepts IPv6 /96 prefix" "2a00:1098:2b::1:0:0/96" "$("$CTL" get nat64)"
+"$CTL" set nat64 off >/dev/null
+assert_contains "gool emits --nat64 off" "--nat64 off" "$("$CTL" command)"
+assert_fails "nat64 rejects unknown built-in country" "$CTL" set nat64 IR
+assert_fails "nat64 rejects invalid prefix" "$CTL" set nat64 "not-a-prefix"
+"$CTL" set-many protocol=masque nat64=auto >/dev/null
+
+# Multi-value --masque-sni
+"$CTL" set masque_sni "www.cloudflare.com, cdnjs.cloudflare.com" >/dev/null
+assert_eq "masque_sni normalizes comma list" "www.cloudflare.com,cdnjs.cloudflare.com" "$("$CTL" get masque_sni)"
+assert_contains "command emits multi --masque-sni" '--masque-sni www.cloudflare.com\,cdnjs.cloudflare.com' "$("$CTL" command)"
+assert_fails "masque_sni rejects auto mixed with names" "$CTL" set masque_sni "auto,www.cloudflare.com"
+assert_fails "masque_sni rejects trailing comma empty name" "$CTL" set masque_sni "www.cloudflare.com,"
+"$CTL" set masque_sni "" >/dev/null
+
+# --insecure certificate verification toggle
+"$CTL" set insecure 1 >/dev/null
+assert_contains "command emits --insecure" "--insecure" "$("$CTL" command)"
+"$CTL" set insecure 0 >/dev/null
+
+# --bind strict validation & 0.0.0.0 dialability
+"$CTL" set bind_host 0.0.0.0 >/dev/null
+assert_contains "command emits --bind 0.0.0.0:1819" "--bind 0.0.0.0:1819" "$("$CTL" command)"
+BIND_STATUS="$("$CTL" status --fast)"
+assert_eq "0.0.0.0 bind remains locally dialable on 127.0.0.1" "127.0.0.1:1819" "$(jq -r '.sysroute_egress' <<< "$BIND_STATUS")"
+assert_fails "bind_host rejects invalid IP" "$CTL" set bind_host "999.999.999.999"
+assert_fails "tor_bind rejects invalid socket address" "$CTL" set tor_bind "not-an-addr"
+"$CTL" set bind_host 127.0.0.1 >/dev/null
+
+# Legacy config migration: AETHER_CFG_PROTOCOL=warp -> wg on load_config
+printf 'AETHER_CFG_PROTOCOL=warp\n' > "$XDG_CONFIG_HOME/omarchy-aether/config.env"
+assert_eq "legacy warp in config.env migrates to wg" "wg" "$("$CTL" get protocol)"
+"$CTL" reset all >/dev/null
+
+# 21. Authoritative Connection-State Lifecycle Simulation (scanning -> handshaking -> reconnecting -> HTTP 400 -> established/degraded -> crash/failed -> clean stop)
+STATE_TEST_OUT="$(bash -c '
+  set -euo pipefail
+  PLUGIN_ROOT="'"$REPO_ROOT"'"
+  RUN_DIR="'"$TMP_ROOT"'/st_run"
+  DATA_DIR="'"$TMP_ROOT"'/st_data"
+  CONFIG_DIR="'"$TMP_ROOT"'/st_cfg"
+  BIN_DIR="'"$TMP_ROOT"'/st_bin"
+  mkdir -p "$RUN_DIR" "$DATA_DIR" "$CONFIG_DIR" "$BIN_DIR"
+  CONFIG_FILE="$CONFIG_DIR/config.env"
+  PID_FILE="$CONFIG_DIR/aether.pid"
+  LOG_FILE="$DATA_DIR/aether.log"
+  ZEPTUN_PID_FILE="$CONFIG_DIR/zeptun.pid"
+  ZEPTUN_LOG_FILE="$DATA_DIR/zeptun.log"
+  ZEPTUN_STATE_FILE="$RUN_DIR/zeptun.state"
+  ZEPTUN_CONF="$RUN_DIR/zeptun.toml"
+  ZEPTUN_TUN="zeptun0"
+  ZEPTUN_TABLE=8891
+  ZEPTUN_FWMARK=255
+  source "$PLUGIN_ROOT/bin/lib/common.sh"
+  source "$PLUGIN_ROOT/bin/lib/config.sh"
+  source "$PLUGIN_ROOT/bin/lib/core.sh"
+  source "$PLUGIN_ROOT/bin/lib/zeptun.sh"
+  load_config
+
+  # Stage 1: Scanning
+  printf "[2026-12-12T10:00:00Z] [plugin] Launching /bin/aether --masque\nAether v2.5.0\n[+] identity ready: device=abc\n[*] scanning gateways...\n" > "$LOG_FILE"
+  analyze_core_session masque 0 1
+  echo "S1=${LOG_PHASE}|${LOG_TUNNEL_UP}"
+
+  # Stage 2: Handshaking + Peer extraction
+  printf "[+] using cloudflare edge 162.159.198.1:443\n[+] [masque] MASQUE transport: HTTP/3 (QUIC) to 162.159.198.1:443\n[*] validating masque data-plane before exposing socks5\n" >> "$LOG_FILE"
+  analyze_core_session masque 0 1
+  echo "S2=${LOG_PHASE}|${LOG_TUNNEL_UP}|${LOG_PEER}"
+
+  # Stage 3: Established
+  printf "[+] masque tunnel validated (end-to-end data confirmed); exposing socks5\n[=] up 1.2 MiB down 4.8 MiB uptime 00:03:12\n" >> "$LOG_FILE"
+  analyze_core_session masque 0 1
+  echo "S3=${LOG_PHASE}|${LOG_TUNNEL_UP}|${LOG_TRAFFIC_UP}|${LOG_TRAFFIC_DOWN}|${LOG_UPTIME}"
+
+  # Stage 4: Reconnecting after HTTP/2 400 drops tunnel_up back to false
+  printf "[-] the edge refused connect-ip with status 400; reconnecting\n" >> "$LOG_FILE"
+  analyze_core_session masque 0 1
+  echo "S4=${LOG_PHASE}|${LOG_TUNNEL_UP}|${LOG_DETAIL}"
+
+  # Stage 5: Gool outer masque validated does NOT prematurely report established until gool ready
+  printf "[2026-12-12T10:05:00Z] [plugin] Launching /bin/aether --gool\n[+] masque tunnel validated (end-to-end data confirmed); exposing socks5\n" > "$LOG_FILE"
+  analyze_core_session gool 0 1
+  echo "S5_OUTER=${LOG_PHASE}|${LOG_TUNNEL_UP}"
+  printf "[+] gool ready: masque 162.159.198.1:443 carries wireguard 2a00:1098:2b::1 (NL)\n" >> "$LOG_FILE"
+  analyze_core_session gool 0 1
+  echo "S5_READY=${LOG_PHASE}|${LOG_TUNNEL_UP}"
+
+  # Stage 6: Regional handshake-via triggers helper cgroup isolation
+  PROTOCOL="masque"; H2="0"; HANDSHAKE_VIA="DE"
+  protocol_uses_helpers && echo "HV_HELPER=yes" || echo "HV_HELPER=no"
+')"
+assert_contains "state stage 1 scanning" "S1=scanning|false" "$STATE_TEST_OUT"
+assert_contains "state stage 2 handshaking with peer" "S2=handshaking|false|162.159.198.1:443" "$STATE_TEST_OUT"
+assert_contains "state stage 3 established with stats" "S3=established|true|1.2 MiB|4.8 MiB|00:03:12" "$STATE_TEST_OUT"
+assert_contains "state stage 4 HTTP 400 reconnect resets tunnel_up" "S4=reconnecting|false|HTTP/2 400 response; reconnecting..." "$STATE_TEST_OUT"
+assert_contains "state stage 5 gool waits for inner ready" "S5_OUTER=handshaking|false" "$STATE_TEST_OUT"
+assert_contains "state stage 5 gool ready sets tunnel_up" "S5_READY=established|true" "$STATE_TEST_OUT"
+assert_contains "regional handshake-via enables cgroup helper isolation" "HV_HELPER=yes" "$STATE_TEST_OUT"
+
+# 22. Crash detection: unexpected Core exit while intent=running reports connection_state=failed (never silent Disconnected)
+cat > "$TMP_ROOT/mockbin/aether-crash" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --help)    echo "Aether userspace WARP client --bind socks5 proxy" ;;
+  --version) echo "aether 2.5.0" ;;
+  *)
+    echo "Aether v2.5.0"
+    sleep 1.2
+    echo "Error: --handshake-via needs IPv4 gateways, so it does not work with -6" >&2
+    exit 1
+    ;;
+esac
+EOF
+chmod +x "$TMP_ROOT/mockbin/aether-crash"
+"$CTL" set bin "$TMP_ROOT/mockbin/aether-crash" >/dev/null
+"$CTL" start >/dev/null
+RUNNING_STATUS="$("$CTL" status --fast)"
+assert_eq "running before tunnel ready is NOT reported as connected" "false" "$(jq -r '.connected' <<< "$RUNNING_STATUS")"
+assert_eq "running before tunnel ready reports process_alive=true" "true" "$(jq -r '.process_alive' <<< "$RUNNING_STATUS")"
+sleep 1.5
+CRASH_STATUS="$("$CTL" status --fast)"
+assert_eq "unexpected exit reports connection_state=failed" "failed" "$(jq -r '.connection_state' <<< "$CRASH_STATUS")"
+assert_eq "unexpected exit reports process_alive=false" "false" "$(jq -r '.process_alive' <<< "$CRASH_STATUS")"
+assert_contains "unexpected exit surfaces translated error" "handshake-via" "$(jq -r '.connection_error' <<< "$CRASH_STATUS")"
+"$CTL" stop >/dev/null
+STOPPED_STATUS="$("$CTL" status --fast)"
+assert_eq "clean stop transitions failed back to disconnected" "disconnected" "$(jq -r '.connection_state' <<< "$STOPPED_STATUS")"
+
+# 23. cmd_update_cores must propagate non-zero exit status when download fails (even inside with_lock)
+UPDATE_FAIL_RC=0
+bash -c '
+  set -euo pipefail
+  PLUGIN_ROOT="'"$REPO_ROOT"'"
+  RUN_DIR="'"$TMP_ROOT"'/upd_run"
+  DATA_DIR="'"$TMP_ROOT"'/upd_data"
+  CONFIG_DIR="'"$TMP_ROOT"'/upd_cfg"
+  BIN_DIR="'"$TMP_ROOT"'/upd_bin"
+  mkdir -p "$RUN_DIR" "$DATA_DIR" "$CONFIG_DIR" "$BIN_DIR"
+  CONFIG_FILE="$CONFIG_DIR/config.env"
+  PID_FILE="$CONFIG_DIR/aether.pid"
+  LOG_FILE="$DATA_DIR/aether.log"
+  ZEPTUN_PID_FILE="$CONFIG_DIR/zeptun.pid"
+  ZEPTUN_LOG_FILE="$DATA_DIR/zeptun.log"
+  ZEPTUN_STATE_FILE="$RUN_DIR/zeptun.state"
+  ZEPTUN_CONF="$RUN_DIR/zeptun.toml"
+  ZEPTUN_TUN="zeptun0"
+  ZEPTUN_TABLE=8891
+  ZEPTUN_FWMARK=255
+  cat > "$BIN_DIR/aether" <<EOF2
+#!/usr/bin/env bash
+echo "aether 2.4.0"
+EOF2
+  chmod +x "$BIN_DIR/aether"
+  source "$PLUGIN_ROOT/bin/lib/common.sh"
+  source "$PLUGIN_ROOT/bin/lib/config.sh"
+  source "$PLUGIN_ROOT/bin/lib/core.sh"
+  source "$PLUGIN_ROOT/bin/lib/zeptun.sh"
+  source "$PLUGIN_ROOT/bin/lib/install.sh"
+  cmd_install() { return 1; }
+  with_lock ctl cmd_update_cores >/dev/null 2>&1
+' || UPDATE_FAIL_RC=$?
+assert_eq "update-cores propagates cmd_install failure inside with_lock" "1" "$UPDATE_FAIL_RC"
+
+# 24. Running daemon must NOT inherit ctl.lock FD (saving settings while running must succeed immediately)
+cat > "$TMP_ROOT/mockbin/aether-stay" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --help)    echo "Aether userspace WARP client --bind socks5 proxy" ;;
+  --version) echo "aether 2.5.0" ;;
+  *)
+    echo "Aether v2.5.0"
+    sleep 30
+    ;;
+esac
+EOF
+chmod +x "$TMP_ROOT/mockbin/aether-stay"
+"$CTL" set bin "$TMP_ROOT/mockbin/aether-stay" >/dev/null
+"$CTL" start >/dev/null
+LOCK_HELD=0
+flock -n "$XDG_DATA_HOME/omarchy-aether/data/ctl.lock" true || LOCK_HELD=1
+assert_eq "running daemon does not hold ctl.lock" "0" "$LOCK_HELD"
+SET_WHILE_RUNNING_RC=0
+timeout 5 "$CTL" set-many opener=stun scan=turbo >/dev/null 2>&1 || SET_WHILE_RUNNING_RC=$?
+assert_eq "set-many succeeds immediately while daemon is running" "0" "$SET_WHILE_RUNNING_RC"
+assert_eq "set-many persisted opener while running" "stun" "$("$CTL" get opener)"
+"$CTL" stop >/dev/null
+
 echo "test_ctl.sh: ${PASS} passed, ${FAIL} failed"
 (( FAIL == 0 ))

@@ -1,6 +1,6 @@
 # omarchy-aether — Reference
 
-Deep documentation for the `cluvex.aether` Omarchy shell plugin (Plugin `v2.2.0`, Aether core `v2.4.0`, Zeptun `v1.1.3`). For a quick start see [README.md](README.md). For the Aether core itself, see the [upstream docs](https://github.com/CluvexStudio/Aether/blob/main/Docs/DOCS.en.md) — this document covers the plugin.
+Deep documentation for the `cluvex.aether` Omarchy shell plugin (Plugin `v2.3.0`, Aether core `v2.5.0`, Zeptun `v1.1.3`). For a quick start see [README.md](README.md). For the Aether core itself, see the [upstream docs](https://github.com/CluvexStudio/Aether/blob/main/Docs/DOCS.en.md) — this document covers the plugin.
 
 ### Dedicated Documentation Guides
 
@@ -14,7 +14,7 @@ Deep documentation for the `cluvex.aether` Omarchy shell plugin (Plugin `v2.2.0`
 
 ```
 ~/.config/omarchy/plugins/cluvex.aether/
-├── manifest.json        # Plugin contract (kind: bar-widget, v2.2.0)
+├── manifest.json        # Plugin contract (kind: bar-widget, v2.3.0)
 ├── Panel.qml            # Entry point: bar button, IPC, hero, 4-tab shell, shortcuts
 ├── Service.qml          # Panel-aware polling, action queue, generation-guarded Processes
 ├── Model.js             # Canonical SCHEMA, parseStatus, presets, search, plain-text log & doctor parsers
@@ -194,9 +194,12 @@ All documented upstream flags now have a `set` key (see table above) except the 
 
 ```json
 {
-  "plugin_version": "2.2.0", "installed": true, "binary": "/path/to/aether", "binary_version": "aether 2.4.0",
-  "core_pinned_version": "v2.4.0", "core_update_available": false,
-  "has_cap_net_admin": true, "running": true, "pid": "1234", "connected": true,
+  "plugin_version": "2.3.0", "installed": true, "binary": "/path/to/aether", "binary_version": "aether 2.5.0",
+  "core_pinned_version": "v2.5.0", "core_update_available": false,
+  "has_cap_net_admin": true, "running": true, "process_alive": true, "pid": "1234",
+  "tunnel_established": true, "connectivity_verified": true,
+  "connection_state": "connected", "state_detail": "Tunnel data plane validated", "connection_error": "",
+  "active_peer": "162.159.198.1:443", "active_opener": "", "active_nat64": "", "connected": true,
   "ip": "104.28.x.x", "colo": "FRA", "loc": "IR", "warp": "on", "latency_ms": 1091,
   "proxy_port": 1819, "http_proxy_port": 0,
   "protocol": "masque", "scan": "balanced", "noize": "firewall", "ip_mode": "v4",
@@ -239,7 +242,7 @@ All documented upstream flags now have a `set` key (see table above) except the 
 }
 ```
 
-`discovered_cores` lists every valid Aether binary found, in priority order: the custom path, `~/.local/share/omarchy-aether/bin/`, `~/Downloads/Aether/`, the plugin's own `bin/`, `~/.local/bin`, `/usr/local/bin`, `/opt/aether`, then each `aether` on `PATH` (`which -a`). Detection runs `<bin> --help` and requires SOCKS5 in the output, which filters out the unrelated `aether` theme tool shipped in some repos. The plugin tracks the upstream core **v2.4.0** and Zeptun **v1.1.3** flag set.
+`discovered_cores` lists every valid Aether binary found, in priority order: the custom path, `~/.local/share/omarchy-aether/bin/`, `~/Downloads/Aether/`, the plugin's own `bin/`, `~/.local/bin`, `/usr/local/bin`, `/opt/aether`, then each `aether` on `PATH` (`which -a`). Detection runs `<bin> --help` and requires SOCKS5 in the output, which filters out the unrelated `aether` theme tool shipped in some repos. The plugin tracks the upstream core **v2.5.0** and Zeptun **v1.1.3** flag set.
 
 ### Core remove
 

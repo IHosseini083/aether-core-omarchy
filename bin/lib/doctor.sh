@@ -17,11 +17,61 @@ cmd_command() {
     env_str+="AETHER_TLS_VERIFY=1 "
   fi
 
-  local quoted_args=() arg
+  local quoted_args=() arg redact_url_next=0
   for arg in "${ARGS[@]}"; do
+    if (( redact_url_next == 1 )); then
+      arg="$(redact_url_creds "$arg")"
+      redact_url_next=0
+    elif [[ "$arg" == "--upstream" || "$arg" == "--handshake-via" ]]; then
+      redact_url_next=1
+    fi
     quoted_args+=("$(printf '%q' "$arg")")
   done
   echo "${env_str}${bin} ${quoted_args[*]}"
+}
+
+find_psiphon_helper() {
+  local abin="${1:-}"
+  if [[ -n "${PSIPHON_BIN:-}" && -x "$PSIPHON_BIN" ]]; then
+    echo "$PSIPHON_BIN"
+    return 0
+  fi
+  if [[ -n "$abin" ]]; then
+    local exe_dir
+    exe_dir="$(dirname -- "$abin")"
+    if [[ -x "$exe_dir/pt/psiphon-tunnel-core" ]]; then
+      echo "$exe_dir/pt/psiphon-tunnel-core"
+      return 0
+    fi
+    if [[ -x "$exe_dir/psiphon-tunnel-core" ]]; then
+      echo "$exe_dir/psiphon-tunnel-core"
+      return 0
+    fi
+  fi
+  local on_path
+  on_path=$(command -v psiphon-tunnel-core 2>/dev/null || true)
+  if [[ -n "$on_path" && -x "$on_path" ]]; then
+    echo "$on_path"
+    return 0
+  fi
+  return 1
+}
+
+find_lyrebird_helper() {
+  local abin="${1:-}"
+  if [[ -n "$abin" ]]; then
+    local exe_dir
+    exe_dir="$(dirname -- "$abin")"
+    if [[ -x "$exe_dir/pt/lyrebird" ]]; then
+      echo "$exe_dir/pt/lyrebird"
+      return 0
+    fi
+  fi
+  [[ -x "$BIN_DIR/pt/lyrebird" ]] && { echo "$BIN_DIR/pt/lyrebird"; return 0; }
+  local on_path
+  on_path=$(command -v lyrebird 2>/dev/null || true)
+  [[ -n "$on_path" && -x "$on_path" ]] && { echo "$on_path"; return 0; }
+  return 1
 }
 
 cmd_doctor() {
@@ -49,9 +99,26 @@ cmd_doctor() {
     zpid=$(zeptun_get_pid || true)
   fi
 
-  local pt_lyrebird="not found" pt_psiphon="not found"
-  [[ -x "$BIN_DIR/pt/lyrebird" ]] && pt_lyrebird="ok ($BIN_DIR/pt/lyrebird)"
-  [[ -x "$BIN_DIR/pt/psiphon-tunnel-core" ]] && pt_psiphon="ok ($BIN_DIR/pt/psiphon-tunnel-core)"
+  local pt_lyrebird="not found" pt_psiphon="not found" found_pt=""
+  if found_pt=$(find_lyrebird_helper "$abin" 2>/dev/null); then
+    pt_lyrebird="ok ($found_pt)"
+  fi
+  if found_pt=$(find_psiphon_helper "$abin" 2>/dev/null); then
+    pt_psiphon="ok ($found_pt)"
+  fi
+
+  core_state_read
+  analyze_core_session "$PROTOCOL" "$NO_DATA_CHECK" "${C_LAUNCH_LINE:-0}"
+  local doc_conn_state="disconnected"
+  if [[ "$arun" == "yes" ]]; then
+    if [[ "$LOG_TUNNEL_UP" == "true" ]]; then
+      doc_conn_state="established"
+    else
+      doc_conn_state="$LOG_PHASE"
+    fi
+  elif [[ "$C_INTENT" == "running" || "$C_INTENT" == "failed" ]]; then
+    doc_conn_state="failed"
+  fi
 
   local socks_listen="free"
   if command -v ss &>/dev/null && ss -tln 2>/dev/null | grep -q ":${SOCKS_PORT}[[:space:]]"; then
@@ -90,10 +157,15 @@ cmd_doctor() {
   if [[ "$arun" == "yes" ]]; then
     if probe_egress "$eg_addr" "$eg_kind"; then
       probe_res="success"
+      doc_conn_state="connected"
     else
       probe_res="failed"
+      [[ "$doc_conn_state" == "established" ]] && doc_conn_state="degraded"
     fi
   fi
+
+  local bind_addr
+  bind_addr=$(format_socket_addr "${BIND_HOST:-127.0.0.1}" "${SOCKS_PORT:-1819}")
 
   if [[ "$format" == "--json" || "$format" == "json" ]]; then
     cat <<EOF
@@ -104,8 +176,13 @@ cmd_doctor() {
     "pinned_version": $(json_str "$AETHER_CORE_VERSION"),
     "cap_net_admin": $( [[ "$acap" == "yes" ]] && echo true || echo false ),
     "running": $( [[ "$arun" == "yes" ]] && echo true || echo false ),
+    "connection_state": $(json_str "$doc_conn_state"),
+    "tunnel_established": $( [[ "$LOG_TUNNEL_UP" == "true" || "$probe_res" == "success" ]] && echo true || echo false ),
+    "connectivity_verified": $( [[ "$probe_res" == "success" ]] && echo true || echo false ),
+    "active_peer": $(json_str "$LOG_PEER"),
     "pid": $(json_str "$apid"),
     "in_cgroup": $( [[ "$in_cgroup" == "yes" ]] && echo true || echo false ),
+    "bind_addr": $(json_str "$bind_addr"),
     "socks_port": $(json_num "$SOCKS_PORT" 1819),
     "socks_port_status": $(json_str "$socks_listen")
   },

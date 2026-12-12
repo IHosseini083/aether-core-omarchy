@@ -16,7 +16,7 @@ const modelSource = fs
 const Model = {};
 vm.runInNewContext(
   modelSource +
-    "\nObject.assign(exports, { SCHEMA, PRESETS, getSchemaItem, settingsTabCount, defaultConfigMap, parseStatus, isTor, isPsiphon, protocolLabel, formatColo, formatDuration, buildExitOptions, isPresetExitLoc, formatExitLocWithFlag, cleanLogLines, parseLogLines, parseDoctorJson, buildDoctorCards, formatDoctorText, isSettingModified, countModifiedSettings, detectActivePreset, filterSchema, routingSectionItems, normalizeTeamName, zeroTrustLoginUrl, parseZeroTrustPromptLine, parseZeroTrustProgressLine, extractZeroTrustError });",
+    "\nObject.assign(exports, { SCHEMA, PRESETS, getSchemaItem, settingsTabCount, defaultConfigMap, parseStatus, isTor, isPsiphon, protocolLabel, formatColo, formatDuration, buildExitOptions, isPresetExitLoc, formatExitLocWithFlag, cleanLogLines, parseLogLines, parseDoctorJson, buildDoctorCards, formatDoctorText, isSettingModified, countModifiedSettings, detectActivePreset, filterSchema, routingSectionItems, normalizeTeamName, zeroTrustLoginUrl, parseZeroTrustPromptLine, parseZeroTrustProgressLine, extractZeroTrustError, connectionStateMeta, isTransitionalState, settingDependencyState, validateSetting, collectDraftErrors, formatDraftSummary, categoryHasDraft });",
   { exports: Model }
 );
 
@@ -167,6 +167,92 @@ test("Zero Trust team normalization, OTP marker parsing, and error extraction", 
   }));
   assert.equal(status.team_enrolled, true);
   assert.deepEqual(Array.from(status.enrolled_teams), ["acme", "corp"]);
+});
+
+// 11. Aether v2.5.0 schema, validation, dependencies, and connection-state presentation
+test("v2.5.0 settings validation and cross-option compatibility", () => {
+  const base = Model.defaultConfigMap();
+  assert.equal(Model.validateSetting("handshake_via", "DE", base), "");
+  assert.equal(Model.validateSetting("handshake_via", "socks5://127.0.0.1:1080", base), "");
+  assert.notEqual(Model.validateSetting("handshake_via", "invalid!", base), "");
+  assert.notEqual(Model.validateSetting("handshake_via", "DE", { ...base, h2: true }), "");
+  assert.notEqual(Model.validateSetting("handshake_via", "DE", { ...base, ip: "v6" }), "");
+  assert.notEqual(Model.validateSetting("handshake_via", "DE", { ...base, protocol: "wg" }), "");
+  assert.notEqual(Model.validateSetting("handshake_via", "socks5://127.0.0.1:1080", { ...base, upstream: "socks5://127.0.0.1:9050" }), "");
+
+  assert.equal(Model.validateSetting("nat64", "auto", base), "");
+  assert.equal(Model.validateSetting("nat64", "NL,GB", base), "");
+  assert.equal(Model.validateSetting("nat64", "2a00:1098:2b::1:0:0/96", base), "");
+  assert.notEqual(Model.validateSetting("nat64", "IR", base), "");
+
+  assert.equal(Model.validateSetting("masque_sni", "www.cloudflare.com,cdnjs.cloudflare.com", base), "");
+  assert.notEqual(Model.validateSetting("masque_sni", "auto,www.cloudflare.com", base), "");
+  assert.notEqual(Model.validateSetting("masque_sni", "www.cloudflare.com,", base), "");
+
+  assert.equal(Model.validateSetting("bind_host", "0.0.0.0", base), "");
+  assert.notEqual(Model.validateSetting("bind_host", "999.1.1.1", base), "");
+
+  assert.equal(Model.settingDependencyState("nat64", { ...base, protocol: "masque" }).enabled, false);
+  assert.equal(Model.settingDependencyState("nat64", { ...base, protocol: "gool" }).enabled, true);
+  assert.equal(Model.settingDependencyState("handshake_via", { ...base, h2: true }).enabled, false);
+  assert.equal(Model.settingDependencyState("fragment_size", { ...base, fragment: false }).enabled, false);
+  assert.equal(Model.settingDependencyState("fragment_size", { ...base, fragment: true }).enabled, true);
+});
+
+test("authoritative connection-state parsing and severity log filtering", () => {
+  const s = Model.parseStatus(JSON.stringify({
+    installed: true,
+    running: true,
+    process_alive: true,
+    tunnel_established: false,
+    connectivity_verified: false,
+    connection_state: "scanning",
+    state_detail: "Scanning Cloudflare gateways...",
+    active_peer: "162.159.198.1:443",
+    connected: false
+  }));
+  assert.equal(s.connection_state, "scanning");
+  assert.equal(s.connected, false);
+  assert.equal(s.process_alive, true);
+  assert.equal(s.tunnel_established, false);
+  assert.equal(Model.isTransitionalState(s.connection_state), true);
+  assert.equal(Model.connectionStateMeta("scanning", true, true).label, "Scanning");
+  assert.equal(Model.connectionStateMeta("failed", true, true).tone, "fail");
+  assert.equal(Model.connectionStateMeta("connected", true, true).connected, true);
+
+  const logs = "INFO ok\nWARN reconnecting after 400\nERROR fatal bind failure";
+  assert.equal(Model.parseLogLines(logs, "", "all").length, 3);
+  assert.equal(Model.parseLogLines(logs, "", "warn").length, 2);
+  assert.equal(Model.parseLogLines(logs, "", "error").length, 1);
+});
+
+test("draft validation, summary formatting, and category draft detection", () => {
+  const base = Model.defaultConfigMap();
+  // Cross-option conflict: switching protocol to wg while handshake_via is already DE
+  const effConflict = { ...base, handshake_via: "DE", protocol: "wg" };
+  const errs = Model.collectDraftErrors({ protocol: "wg" }, effConflict);
+  assert.ok(errs.protocol && errs.protocol.length > 0, "protocol error reported");
+  assert.ok(errs.handshake_via && errs.handshake_via.length > 0, "coupled handshake_via error reported");
+
+  // Port collision between socks_port and http_proxy_port
+  const effPort = { ...base, socks_port: 1819, http_proxy_port: 1819 };
+  const portErrs = Model.collectDraftErrors({ http_proxy_port: "1819" }, effPort);
+  assert.ok(portErrs.http_proxy_port && portErrs.http_proxy_port.length > 0, "port collision caught");
+
+  // Valid multi-key draft
+  const effValid = { ...base, opener: "stun", nat64: "NL,GB" };
+  assert.equal(Object.keys(Model.collectDraftErrors({ opener: "stun", nat64: "NL,GB" }, effValid)).length, 0);
+
+  // Summary formatting & categoryHasDraft
+  assert.equal(Model.formatDraftSummary(["opener", "nat64"]), "HTTP/3 Opener Packet, Gool NAT64 Exit");
+  assert.equal(
+    Model.formatDraftSummary(["opener", "nat64", "scan", "noize"]),
+    "HTTP/3 Opener Packet, Gool NAT64 Exit, Scan Strategy +1 more"
+  );
+  assert.equal(Model.categoryHasDraft("core", { opener: "stun" }), true);
+  assert.equal(Model.categoryHasDraft("network", { opener: "stun" }), false);
+  assert.equal(Model.categoryHasDraft("all", { opener: "stun" }), true);
+  assert.equal(Model.categoryHasDraft("all", { sysroute_mtu: "1420" }), false);
 });
 
 console.log(`test_model.mjs: ${passed} passed, 0 failed`);

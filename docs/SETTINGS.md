@@ -1,6 +1,6 @@
 # Aether Settings Reference
 
-Complete configuration schema, category breakdown, presets, and CLI keys for the `cluvex.aether` Omarchy plugin (Aether core `v2.4.0`, Zeptun `v1.1.3`).
+Complete configuration schema, category breakdown, presets, and CLI keys for the `cluvex.aether` Omarchy plugin (Aether core `v2.5.0`, Zeptun `v1.1.3`).
 
 ---
 
@@ -42,6 +42,9 @@ Manages binary selection, process monitoring, timing deadlines, and hardware mar
 | `scan` | `--scan <strategy>` | `choice` | `balanced` | Gateway discovery scan strategy (`balanced`, `turbo`, `verified`, `thorough`, `ironclad`). |
 | `noize` | `--noize <profile>` | `choice` | `firewall` | Obfuscation noise profile (`firewall`, `balanced`, `light`, `gfw`, `aggressive`, `off`). |
 | `h2` | `--h2` | `bool` | `0` *(false)* | Use TCP-based HTTP/2 for MASQUE instead of HTTP/3 (QUIC). |
+| `handshake_via` | `--handshake-via <CC\|url>` | `string` | `""` | Perform HTTP/3 handshake via a Psiphon country code (e.g. `DE`) or proxy URL, then migrate to direct line (HTTP/3 + IPv4 only). |
+| `opener` | `--opener <mode>` | `choice` | `auto` | UDP opener before HTTP/3 handshakes (`auto`, `stun`, `quic-v2`, `off`). |
+| `nat64` | `--nat64 <spec>` | `string` | `auto` | Public NAT64 exit (`auto`, `off`, `NL`/`GB`/`FI`/`US`, or IPv6 `/96` prefix) for Gool's inner WireGuard hop. |
 | `perf` | `--perf <low\|medium\|high>` | `choice` | `""` *(auto)* | Resource profile adapting buffer and memory allocations. |
 | `log_level` | `--log-level <level>` | `choice` | `info` | Core log verbosity (`error`, `warn`, `info`, `debug`, `trace`). |
 | `quick_reconnect` | `--quick-reconnect` / `--no-quick-reconnect` | `bool` | `1` *(true)* | Fast-resume connection using the last verified gateway. |
@@ -66,7 +69,8 @@ Network protocol, port bindings, DNS resolvers, static peers, and direct routing
 | Key | CLI Argument / Environment | Type | Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `ip` | `-4`, `-6`, `--dual` | `choice` | `v4` | Internet Protocol version (`v4`, `v6`, `dual`). |
-| `socks_port` | `--bind 127.0.0.1:<port>` | `int` | `1819` | Local SOCKS5 proxy port. |
+| `bind_host` | `--bind <host>:<port>` | `string` | `127.0.0.1` | Local listen interface IP (`127.0.0.1`, `0.0.0.0`, `::1`, `::`). |
+| `socks_port` | `--bind <host>:<port>` | `int` | `1819` | Local SOCKS5 proxy port. |
 | `http_proxy_port` | `--http-proxy <port>` | `int` | `0` *(off)* | Local HTTP CONNECT proxy port. |
 | `dns` | `--dns <list>` | `string` | `""` | Custom tunnel DNS resolvers (comma-separated). |
 | `upstream` | `--upstream <url>` | `string` | `""` | Upstream proxy URL to chain tunnel traffic through. |
@@ -85,7 +89,7 @@ Network protocol, port bindings, DNS resolvers, static peers, and direct routing
 
 ---
 
-### 3. TLS 1.3 & Fingerprint Evasion (Core v2.4.0)
+### 3. TLS 1.3 & Fingerprint Evasion (Core v2.5.0)
 
 Fine-grained control over TLS 1.3 ClientHello records, cipher suites, signature algorithms, and extensions to evade deep packet inspection (DPI).
 
@@ -101,6 +105,7 @@ Fine-grained control over TLS 1.3 ClientHello records, cipher suites, signature 
 | `ech_domain` | `--ech-domain <domain>` | `string` | `""` | Outer public domain name used during ECH negotiation. |
 | `enable_ech_grease` | `--enable-ech-grease` | `bool` | `0` *(false)* | Inject synthetic ECH GREASE extension when ECH is off. |
 | `tls_verify` | `AETHER_TLS_VERIFY=<0\|1>` / `--tls-verify` | `choice` | `auto` | TLS certificate verification policy (`auto`, `1`, `0`). |
+| `insecure` | `--insecure` | `bool` | `0` *(false)* | Skip system root checks for Zero Trust login, bridge fetches, WARP API, and DoH (MASQUE stays pinned). |
 | `tls13_ciphers` | `--tls13-ciphers <list>` | `string` | `""` | Colon-separated TLS 1.3 cipher suite list. |
 | `tls_ciphers` | `--tls-ciphers <list>` | `string` | `""` | Colon-separated TLS 1.2 cipher suite list. |
 | `tls_groups` | `--tls-groups <list>` | `string` | `""` | Supported elliptic curve groups (e.g. `X25519:P-256`). |

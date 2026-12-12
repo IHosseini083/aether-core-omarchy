@@ -22,7 +22,7 @@ Panel {
   property string initialLogsSubTab: "core"
 
   // Single unified confirmation dialog state
-  property string confirmAction: "" // "removeCore" | "removeZeptun" | "resetAll" | "importConfig"
+  property string confirmAction: "" // "removeCore" | "removeZeptun" | "resetAll" | "importConfig" | "unenrollTeam"
   property string confirmTarget: ""
   readonly property bool confirmOpen: confirmAction !== ""
 
@@ -33,24 +33,39 @@ Panel {
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
+  readonly property bool hasWarningState: (aether.statusLoaded && !aether.installed)
+    || aether.connectionState === "failed"
+    || aether.connectionState === "degraded"
+    || aether.lastError !== ""
+
   readonly property color barGlyphColor: {
-    if ((aether.statusLoaded && !aether.installed) || aether.lastError !== "") return urgent
-    if (aether.connected) return accent
-    if (aether.running) return foreground
+    if ((aether.statusLoaded && !aether.installed) || aether.connectionState === "failed" || aether.lastError !== "") return urgent
+    if (aether.connectionState === "degraded") return warningColor
+    if (aether.connectionState === "connected") return accent
+    if (aether.isTransitional || aether.running) return foreground
     return dim
   }
 
   readonly property string heroMetaText: {
     if (!aether.statusLoaded) return i18n.t("status.loading")
     if (!aether.installed) return i18n.t("hero.missingCore")
-    if (!aether.running) return i18n.t("hero.disconnected")
-    if (!aether.connected) return i18n.t("hero.connecting").arg(aether.protocolDisplay)
-    var gateway = Model.formatColo(aether.colo, aether.loc)
-    if (aether.zeptunState === "RUNNING") {
-      return i18n.t("hero.connectedTun").arg(aether.protocolDisplay).arg(gateway)
+    if (aether.connectionState === "connected") {
+      var gateway = Model.formatColo(aether.colo, aether.loc)
+      if (aether.zeptunState === "RUNNING") {
+        return i18n.t("hero.connectedTun").arg(aether.protocolDisplay).arg(gateway)
+      }
+      return i18n.t("hero.connected").arg(aether.protocolDisplay).arg(gateway)
     }
-    return i18n.t("hero.connected").arg(aether.protocolDisplay).arg(gateway)
+    if (aether.connectionState === "failed") {
+      return aether.connectionError !== "" ? aether.connectionError : i18n.t("status.failed")
+    }
+    if (aether.stateDetail !== "" && aether.connectionState !== "disconnected") {
+      return aether.stateDetail
+    }
+    return aether.protocolDisplay + " · " + i18n.t("hero.ready")
   }
+
+  readonly property bool wideLayout: panel.contentWidth >= Style.space(580)
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -83,13 +98,18 @@ Panel {
     closeConfirm()
     if (act === "removeCore") aether.removeCore(tgt)
     else if (act === "removeZeptun") aether.removeZeptun(tgt)
-    else if (act === "resetAll") aether.resetAllConfig()
-    else if (act === "importConfig") aether.importConfig(tgt)
-    else if (act === "unenrollTeam") aether.unenrollZeroTrustTeam(tgt)
+    else if (act === "resetAll") {
+      aether.discardDrafts()
+      aether.resetAllConfig()
+    } else if (act === "importConfig") {
+      aether.discardDrafts()
+      aether.importConfig(tgt)
+    } else if (act === "unenrollTeam") aether.unenrollZeroTrustTeam(tgt)
   }
 
   function switchTab(tabName) {
     currentTab = tabName
+    flick.contentY = 0
     if (tabName === "logs") {
       aether.fetchLogs()
       if (initialLogsSubTab === "doctor") {
@@ -144,15 +164,15 @@ Panel {
           color: root.barGlyphColor
           accentColor: root.accent
           badgeColor: root.urgent
-          active: aether.connected
-          connecting: aether.running && !aether.connected
-          crossed: !aether.running
-          warning: (aether.statusLoaded && !aether.installed) || aether.lastError !== ""
+          active: aether.connectionState === "connected"
+          connecting: aether.isTransitional
+          crossed: aether.connectionState === "disconnected"
+          warning: root.hasWarningState
           routed: aether.zeptunState === "RUNNING"
         }
       }
     }
-    active: aether.connected
+    active: aether.connectionState === "connected"
     activeColor: root.barGlyphColor
     tooltipText: aether.statusSummary
 
@@ -174,8 +194,11 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(440))
-    contentHeight: panel.fittedContentHeight(mainColumn.implicitHeight + Style.space(12), Style.space(780))
+    contentWidth: panel.fittedContentWidth(Style.space(800))
+    contentHeight: panel.fittedContentHeight(
+      pinnedHeader.implicitHeight + scrollBody.implicitHeight + pinnedFooter.implicitHeight + Style.space(28),
+      Style.space(660)
+    )
 
     onOpenChanged: {
       if (open) {
@@ -205,49 +228,126 @@ Panel {
         }
       }
 
-      Flickable {
-        id: flick
+      Shortcut {
+        sequence: StandardKey.Save
+        enabled: root.opened && !root.confirmOpen && aether.draftCount > 0 && aether.draftErrorCount === 0 && !aether.savingDrafts
+        onActivated: aether.applyDrafts()
+      }
+
+      ColumnLayout {
         anchors.fill: parent
-        contentWidth: width
-        contentHeight: mainColumn.implicitHeight + Style.space(24)
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        flickableDirection: Flickable.VerticalFlick
-        interactive: contentHeight > height
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        spacing: 0
 
-        Column {
-          id: mainColumn
-          width: parent.width - Style.space(20)
-          anchors.horizontalCenter: parent.horizontalCenter
-          anchors.top: parent.top
-          anchors.topMargin: Style.space(12)
-          spacing: Style.space(12)
+        // =============================================================
+        // 1. Pinned Top Header & Navigation Bar (never scrolls away)
+        // =============================================================
+        Item {
+          id: pinnedHeader
+          Layout.fillWidth: true
+          implicitHeight: headerCol.implicitHeight + Style.space(18)
 
-          // Hero Banner — real live status instead of novelty phrases
-          PanelHero {
-            width: parent.width
-            title: i18n.t("hero.title")
-            meta: root.heroMetaText
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            iconComponent: Component {
+          Column {
+            id: headerCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: Style.space(12)
+            anchors.rightMargin: Style.space(12)
+            anchors.topMargin: Style.space(10)
+            spacing: Style.space(8)
+
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(10)
+
               AetherIcon {
-                iconSize: Style.space(28)
+                iconSize: Style.space(24)
                 color: root.foreground
                 accentColor: root.accent
                 badgeColor: root.urgent
-                active: aether.connected
-                connecting: aether.running && !aether.connected
-                crossed: !aether.running
-                warning: (aether.statusLoaded && !aether.installed) || aether.lastError !== ""
+                active: aether.connectionState === "connected"
+                connecting: aether.isTransitional
+                crossed: aether.connectionState === "disconnected"
+                warning: root.hasWarningState
                 routed: aether.zeptunState === "RUNNING"
               }
-            }
-            trailingControl: Component {
+
+              Column {
+                Layout.fillWidth: true
+                spacing: Style.space(1)
+
+                RowLayout {
+                  width: parent.width
+                  spacing: Style.space(6)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: i18n.t("hero.title")
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.subtitle
+                    font.bold: true
+                    color: root.foreground
+                  }
+
+                  Comp.StatusBadge {
+                    text: aether.stateMeta.label
+                    status: aether.stateMeta.tone
+                    foreground: root.foreground
+                    accent: root.accent
+                    warningColor: root.warningColor
+                    urgent: root.urgent
+                    fontFamily: root.fontFamily
+                  }
+
+                  Item { Layout.fillWidth: true }
+                }
+
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: root.heroMetaText
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  color: aether.connectionState === "failed" ? root.urgent : root.dim
+                  elide: Text.ElideRight
+                }
+              }
+
+              // Inline horizontal tab navigation on wide screens
+              Comp.SegmentedRow {
+                visible: root.wideLayout
+                Layout.preferredWidth: Style.space(310)
+                foreground: root.foreground
+                accent: root.accent
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                value: root.currentTab
+                options: [
+                  { value: "controls", label: i18n.t("tab.tunnel") },
+                  { value: "routing",  label: i18n.t("tab.routing"),  dot: aether.zeptunUpdateAvailable || aether.hasRoutingDrafts },
+                  { value: "settings", label: i18n.t("tab.settings"), dot: aether.coreUpdateAvailable || aether.hasSettingsDrafts || (aether.team !== "" && !aether.teamEnrolled) },
+                  { value: "logs",     label: i18n.t("tab.logs") }
+                ]
+                onSelected: function(v) { root.switchTab(v) }
+              }
+
+              Button {
+                visible: aether.running && aether.installed
+                bordered: true
+                text: i18n.t("hero.restart")
+                enabled: !aether.actionInProgress && !aether.installing
+                fontSize: Style.font.caption
+                verticalPadding: Style.space(3)
+                horizontalPadding: Style.space(8)
+                foreground: root.foreground
+                accent: root.accent
+                fontFamily: root.fontFamily
+                onClicked: aether.restartAether()
+              }
+
               ToggleSwitch {
                 checked: aether.running
-                busy: aether.actionInProgress || aether.installing
+                busy: aether.actionInProgress || aether.installing || aether.connectionState === "starting" || aether.connectionState === "stopping"
                 interactive: aether.installed
                 opacity: aether.installed ? 1.0 : 0.45
                 foreground: root.foreground
@@ -255,267 +355,421 @@ Panel {
                 onToggled: aether.toggleAether()
               }
             }
-          }
 
-          // Bordered 4-Tab Navigation Bar
-          Comp.SegmentedRow {
-            width: parent.width
-            foreground: root.foreground
-            accent: root.accent
-            fontFamily: root.fontFamily
-            value: root.currentTab
-            options: [
-              { value: "controls", label: i18n.t("tab.tunnel") },
-              { value: "routing",  label: i18n.t("tab.routing"),  dot: aether.zeptunUpdateAvailable },
-              { value: "settings", label: i18n.t("tab.settings"), dot: aether.coreUpdateAvailable || (aether.team !== "" && !aether.teamEnrolled) },
-              { value: "logs",     label: i18n.t("tab.logs") }
-            ]
-            onSelected: function(v) { root.switchTab(v) }
-          }
-
-          // Global Zero Trust OTP Entry Banner (stays accessible even if user closed
-          // the popup to check email and reopened on another tab)
-          Comp.SectionCard {
-            visible: (aether.enrollState === "awaiting_code" || aether.enrollState === "verifying")
-              && !(root.currentTab === "settings" && root.initialSettingsCategory === "zerotrust")
-            width: parent.width
-            tone: "accent"
-            cardPadding: Style.space(10)
-            foreground: root.foreground
-            accent: root.accent
-            warningColor: root.warningColor
-            urgent: root.urgent
-
-            RowLayout {
+            // Stacked tab navigation fallback on narrow screens
+            Comp.SegmentedRow {
+              visible: !root.wideLayout
               width: parent.width
-              spacing: Style.space(6)
-
-              Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: i18n.t("zerotrust.bannerTitle").arg(aether.enrollTeam)
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.body
-                font.bold: true
-                color: root.accent
-                elide: Text.ElideRight
-              }
-
-              Comp.StatusBadge {
-                visible: aether.enrollState === "awaiting_code" && aether.enrollSecondsLeft > 0
-                text: Model.formatDuration(aether.enrollSecondsLeft)
-                status: aether.enrollSecondsLeft < 60 ? "warn" : "accent"
-                foreground: root.foreground
-                accent: root.accent
-                warningColor: root.warningColor
-                urgent: root.urgent
-                fontFamily: root.fontFamily
-              }
-            }
-
-            Text {
-              width: parent.width
-              textFormat: Text.PlainText
-              wrapMode: Text.WordWrap
-              text: aether.enrollState === "verifying"
-                ? (aether.enrollMessage || i18n.t("zerotrust.enrolling"))
-                : i18n.t("zerotrust.codePrompt")
-                    .arg(aether.enrollEmail || "your email")
-                    .arg(aether.enrollAttempt > 0 ? aether.enrollAttempt : 1)
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              color: root.foreground
-            }
-
-            Text {
-              visible: aether.enrollError !== ""
-              width: parent.width
-              textFormat: Text.PlainText
-              wrapMode: Text.WordWrap
-              text: aether.enrollError
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              color: root.urgent
-            }
-
-            RowLayout {
-              visible: aether.enrollState === "awaiting_code"
-              width: parent.width
-              spacing: Style.space(6)
-
-              TextField {
-                id: globalOtpField
-                Layout.fillWidth: true
-                placeholderText: i18n.t("zerotrust.codePlaceholder")
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.body
-                foreground: root.foreground
-                accent: root.accent
-                onAccepted: {
-                  aether.submitZeroTrustCode(text)
-                  text = ""
-                }
-              }
-
-              Button {
-                bordered: true
-                text: i18n.t("zerotrust.verifyCode")
-                enabled: globalOtpField.text.trim() !== ""
-                foreground: root.foreground
-                accent: root.accent
-                fontFamily: root.fontFamily
-                onClicked: {
-                  aether.submitZeroTrustCode(globalOtpField.text)
-                  globalOtpField.text = ""
-                }
-              }
-
-              Button {
-                bordered: true
-                text: i18n.t("zerotrust.cancel")
-                foreground: root.dim
-                accent: root.urgent
-                fontFamily: root.fontFamily
-                onClicked: {
-                  globalOtpField.text = ""
-                  aether.cancelZeroTrustEnroll()
-                }
-              }
-            }
-          }
-
-          // Missing Core Alert Banner
-          Comp.SectionCard {
-            visible: aether.statusLoaded && !aether.installed
-            width: parent.width
-            tone: "urgent"
-            foreground: root.foreground
-            accent: root.accent
-            urgent: root.urgent
-
-            Text {
-              width: parent.width
-              textFormat: Text.PlainText
-              text: i18n.t("missingCore.title")
-              color: root.urgent
-              font.bold: true
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.subtitle
-            }
-
-            Text {
-              width: parent.width
-              textFormat: Text.PlainText
-              wrapMode: Text.WordWrap
-              text: i18n.t("missingCore.body")
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-            }
-
-            Button {
-              bordered: true
-              text: aether.installing ? i18n.t("missingCore.downloading") : i18n.t("missingCore.action")
-              enabled: !aether.installing
               foreground: root.foreground
               accent: root.accent
               fontFamily: root.fontFamily
-              onClicked: aether.installAether()
+              value: root.currentTab
+              options: [
+                { value: "controls", label: i18n.t("tab.tunnel") },
+                { value: "routing",  label: i18n.t("tab.routing"),  dot: aether.zeptunUpdateAvailable || aether.hasRoutingDrafts },
+                { value: "settings", label: i18n.t("tab.settings"), dot: aether.coreUpdateAvailable || aether.hasSettingsDrafts || (aether.team !== "" && !aether.teamEnrolled) },
+                { value: "logs",     label: i18n.t("tab.logs") }
+              ]
+              onSelected: function(v) { root.switchTab(v) }
             }
           }
 
-          // Active Tab View (instantiates only the visible tab)
-          Loader {
-            id: tabLoader
-            width: parent.width
-            sourceComponent: root.currentTab === "controls" ? tunnelTabComp
-              : root.currentTab === "routing" ? routingTabComp
-              : root.currentTab === "settings" ? settingsTabComp
-              : logsTabComp
+          PanelSeparator {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: Style.space(12)
+            anchors.rightMargin: Style.space(12)
+          }
+        }
+
+        // =============================================================
+        // 2. Scrollable Middle Workspace
+        // =============================================================
+        Flickable {
+          id: flick
+          Layout.fillWidth: true
+          Layout.fillHeight: true
+          contentWidth: width
+          contentHeight: scrollBody.implicitHeight + Style.space(20)
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: contentHeight > height
+          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+          Column {
+            id: scrollBody
+            width: parent.width - Style.space(24)
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            anchors.topMargin: Style.space(10)
+            spacing: Style.space(10)
+
+            // Global Zero Trust OTP Entry Banner
+            Comp.SectionCard {
+              visible: (aether.enrollState === "awaiting_code" || aether.enrollState === "verifying")
+                && !(root.currentTab === "settings" && root.initialSettingsCategory === "zerotrust")
+              width: parent.width
+              tone: "accent"
+              cardPadding: Style.space(10)
+              foreground: root.foreground
+              accent: root.accent
+              warningColor: root.warningColor
+              urgent: root.urgent
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: i18n.t("zerotrust.bannerTitle").arg(aether.enrollTeam)
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  font.bold: true
+                  color: root.accent
+                  elide: Text.ElideRight
+                }
+
+                Comp.StatusBadge {
+                  visible: aether.enrollState === "awaiting_code" && aether.enrollSecondsLeft > 0
+                  text: Model.formatDuration(aether.enrollSecondsLeft)
+                  status: aether.enrollSecondsLeft < 60 ? "warn" : "accent"
+                  foreground: root.foreground
+                  accent: root.accent
+                  warningColor: root.warningColor
+                  urgent: root.urgent
+                  fontFamily: root.fontFamily
+                }
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                text: aether.enrollState === "verifying"
+                  ? (aether.enrollMessage || i18n.t("zerotrust.enrolling"))
+                  : i18n.t("zerotrust.codePrompt")
+                      .arg(aether.enrollEmail || "your email")
+                      .arg(aether.enrollAttempt > 0 ? aether.enrollAttempt : 1)
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                color: root.foreground
+              }
+
+              Text {
+                visible: aether.enrollError !== ""
+                width: parent.width
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                text: aether.enrollError
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                color: root.urgent
+              }
+
+              RowLayout {
+                visible: aether.enrollState === "awaiting_code"
+                width: parent.width
+                spacing: Style.space(6)
+
+                TextField {
+                  id: globalOtpField
+                  Layout.fillWidth: true
+                  placeholderText: i18n.t("zerotrust.codePlaceholder")
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  foreground: root.foreground
+                  accent: root.accent
+                  onAccepted: {
+                    aether.submitZeroTrustCode(text)
+                    text = ""
+                  }
+                }
+
+                Button {
+                  bordered: true
+                  text: i18n.t("zerotrust.verifyCode")
+                  enabled: globalOtpField.text.trim() !== ""
+                  foreground: root.foreground
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                  onClicked: {
+                    aether.submitZeroTrustCode(globalOtpField.text)
+                    globalOtpField.text = ""
+                  }
+                }
+
+                Button {
+                  bordered: true
+                  text: i18n.t("zerotrust.cancel")
+                  foreground: root.dim
+                  accent: root.urgent
+                  fontFamily: root.fontFamily
+                  onClicked: {
+                    globalOtpField.text = ""
+                    aether.cancelZeroTrustEnroll()
+                  }
+                }
+              }
+            }
+
+            // Missing Core Alert Banner
+            Comp.SectionCard {
+              visible: aether.statusLoaded && !aether.installed
+              width: parent.width
+              tone: "urgent"
+              cardPadding: Style.space(10)
+              foreground: root.foreground
+              accent: root.accent
+              urgent: root.urgent
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(10)
+
+                Column {
+                  Layout.fillWidth: true
+                  spacing: Style.space(2)
+
+                  Text {
+                    width: parent.width
+                    textFormat: Text.PlainText
+                    text: i18n.t("missingCore.title")
+                    color: root.urgent
+                    font.bold: true
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.subtitle
+                  }
+
+                  Text {
+                    width: parent.width
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    text: i18n.t("missingCore.body")
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                Button {
+                  bordered: true
+                  text: aether.installing ? i18n.t("missingCore.downloading") : i18n.t("missingCore.action")
+                  enabled: !aether.installing
+                  foreground: root.foreground
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                  onClicked: aether.installAether()
+                }
+              }
+            }
+
+            // Active Tab View (instantiates only the visible tab)
+            Loader {
+              id: tabLoader
+              width: parent.width
+              sourceComponent: root.currentTab === "controls" ? tunnelTabComp
+                : root.currentTab === "routing" ? routingTabComp
+                : root.currentTab === "settings" ? settingsTabComp
+                : logsTabComp
+            }
+          }
+        }
+
+        // =============================================================
+        // 3. Pinned Sticky Bottom Dock (Save Bar + Toast + Footer)
+        // =============================================================
+        Item {
+          id: pinnedFooter
+          Layout.fillWidth: true
+          implicitHeight: footerCol.implicitHeight + Style.space(16)
+
+          PanelSeparator {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: Style.space(12)
+            anchors.rightMargin: Style.space(12)
           }
 
-          // Global Action Status / Error Feedback
-          Comp.SectionCard {
-            visible: aether.actionStatus !== "" || aether.lastError !== ""
-            width: parent.width
-            cardPadding: Style.space(8)
-            tone: aether.lastError !== "" ? "urgent" : "accent"
-            foreground: root.foreground
-            accent: root.accent
-            urgent: root.urgent
+          Column {
+            id: footerCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: Style.space(12)
+            anchors.rightMargin: Style.space(12)
+            anchors.topMargin: Style.space(8)
+            spacing: Style.space(6)
 
+            // Persistent Sticky Unsaved Changes Bar (always visible across tabs & scroll)
+            Comp.SectionCard {
+              visible: aether.draftCount > 0
+              width: parent.width
+              cardPadding: Style.space(8)
+              tone: aether.draftErrorCount > 0 ? "urgent" : "accent"
+              foreground: root.foreground
+              accent: root.accent
+              warningColor: root.warningColor
+              urgent: root.urgent
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(8)
+
+                Column {
+                  Layout.fillWidth: true
+                  spacing: Style.space(1)
+
+                  Text {
+                    width: parent.width
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    text: aether.draftErrorCount > 0
+                      ? i18n.tn("settings.fixValidation", aether.draftErrorCount).arg(Commons.I18n.formatNumber(aether.draftErrorCount))
+                      : i18n.tn("settings.unsavedCount", aether.draftCount).arg(Commons.I18n.formatNumber(aether.draftCount))
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                    color: aether.draftErrorCount > 0 ? root.urgent : root.accent
+                  }
+
+                  Text {
+                    visible: aether.draftSummaryText !== ""
+                    width: parent.width
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    text: aether.draftSummaryText
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    color: root.dim
+                  }
+                }
+
+                Button {
+                  bordered: true
+                  text: i18n.t("settings.discardChanges")
+                  enabled: !aether.savingDrafts
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(3)
+                  horizontalPadding: Style.space(9)
+                  foreground: root.dim
+                  accent: root.urgent
+                  fontFamily: root.fontFamily
+                  onClicked: aether.discardDrafts()
+                }
+
+                Button {
+                  bordered: true
+                  selected: aether.draftErrorCount === 0
+                  text: aether.savingDrafts ? i18n.t("settings.saving") : i18n.t("settings.applyChanges")
+                  enabled: aether.draftErrorCount === 0 && !aether.savingDrafts
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(3)
+                  horizontalPadding: Style.space(12)
+                  foreground: root.foreground
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                  onClicked: aether.applyDrafts()
+                }
+              }
+            }
+
+            // Global Action Status / Error Feedback
+            Comp.SectionCard {
+              visible: aether.actionStatus !== "" || aether.lastError !== ""
+              width: parent.width
+              cardPadding: Style.space(7)
+              tone: aether.lastError !== "" ? "urgent" : "accent"
+              foreground: root.foreground
+              accent: root.accent
+              urgent: root.urgent
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: aether.lastError !== "" ? aether.lastError : aether.actionStatus
+                  color: aether.lastError !== "" ? root.urgent : root.accent
+                  font.pixelSize: Style.font.caption
+                  font.family: root.fontFamily
+                  horizontalAlignment: aether.lastError !== "" ? Text.AlignLeft : Text.AlignHCenter
+                  wrapMode: Text.WordWrap
+                }
+
+                Button {
+                  visible: aether.lastError !== ""
+                  bordered: true
+                  text: "×"
+                  tooltipText: "Dismiss"
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(1)
+                  horizontalPadding: Style.space(6)
+                  foreground: root.urgent
+                  accent: root.urgent
+                  fontFamily: root.fontFamily
+                  onClicked: aether.clearFeedback()
+                }
+              }
+            }
+
+            // Compact Horizontal Footer
             RowLayout {
               width: parent.width
               spacing: Style.space(6)
 
               Text {
-                Layout.fillWidth: true
                 textFormat: Text.PlainText
-                text: aether.lastError !== "" ? aether.lastError : aether.actionStatus
-                color: aether.lastError !== "" ? root.urgent : root.accent
-                font.pixelSize: Style.font.caption
+                text: i18n.t("footer.plugin").arg(aether.pluginVersion)
                 font.family: root.fontFamily
-                horizontalAlignment: aether.lastError !== "" ? Text.AlignLeft : Text.AlignHCenter
-                wrapMode: Text.WordWrap
+                font.pixelSize: Style.font.caption
+                color: root.dim
               }
 
-              Button {
-                visible: aether.lastError !== ""
-                bordered: true
-                text: "×"
-                tooltipText: "Dismiss"
-                fontSize: Style.font.caption
-                verticalPadding: Style.space(1)
-                horizontalPadding: Style.space(6)
-                foreground: root.urgent
-                accent: root.urgent
-                fontFamily: root.fontFamily
-                onClicked: aether.clearFeedback()
+              Text {
+                textFormat: Text.PlainText
+                text: "·"
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                color: root.dim
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                text: aether.binaryVersion !== "" ? aether.binaryVersion : (aether.statusLoaded ? i18n.t("footer.coreMissing") : "…")
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                color: (!aether.statusLoaded || aether.installed) ? root.dim : root.urgent
+              }
+
+              Text {
+                visible: aether.zeptunAvailable && aether.zeptunVersion !== ""
+                textFormat: Text.PlainText
+                text: "· " + aether.zeptunVersion
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                color: root.dim
+              }
+
+              Item { Layout.fillWidth: true }
+
+              Text {
+                visible: root.wideLayout
+                textFormat: Text.PlainText
+                text: aether.draftCount > 0
+                  ? "Ctrl+S save · 1-4 tabs · Esc close"
+                  : "1-4 tabs · r refresh · Esc close"
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                color: root.dim
               }
             }
-          }
-
-          // Version Footer
-          RowLayout {
-            width: parent.width
-            spacing: Style.space(6)
-
-            Item { Layout.fillWidth: true }
-
-            Text {
-              textFormat: Text.PlainText
-              text: i18n.t("footer.plugin").arg(aether.pluginVersion)
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              color: root.dim
-            }
-
-            Text {
-              textFormat: Text.PlainText
-              text: "·"
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              color: root.dim
-            }
-
-            Text {
-              textFormat: Text.PlainText
-              text: aether.binaryVersion !== "" ? aether.binaryVersion : (aether.statusLoaded ? i18n.t("footer.coreMissing") : "…")
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              color: (!aether.statusLoaded || aether.installed) ? root.dim : root.urgent
-            }
-
-            Text {
-              visible: aether.zeptunAvailable && aether.zeptunVersion !== ""
-              textFormat: Text.PlainText
-              text: "· " + aether.zeptunVersion
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              color: root.dim
-            }
-
-            Item { Layout.fillWidth: true }
           }
         }
       }
@@ -557,14 +811,15 @@ Panel {
     Tabs.TunnelTab {
       service: aether
       strings: i18n
+      wideLayout: root.wideLayout
       foreground: root.foreground
       accent: root.accent
       warningColor: root.warningColor
       urgent: root.urgent
       fontFamily: root.fontFamily
       onOpenRoutingTab: root.switchTab("routing")
-      onOpenDoctorView: {
-        root.initialLogsSubTab = "doctor"
+      onOpenCoreLogs: {
+        root.initialLogsSubTab = "core"
         root.switchTab("logs")
       }
       onOpenZeroTrustSetup: {
@@ -579,6 +834,7 @@ Panel {
     Tabs.RoutingTab {
       service: aether
       strings: i18n
+      wideLayout: root.wideLayout
       foreground: root.foreground
       accent: root.accent
       warningColor: root.warningColor
@@ -593,6 +849,7 @@ Panel {
     Tabs.SettingsTab {
       service: aether
       strings: i18n
+      wideLayout: root.wideLayout
       category: root.initialSettingsCategory
       foreground: root.foreground
       accent: root.accent
@@ -612,6 +869,7 @@ Panel {
     Tabs.LogsTab {
       service: aether
       strings: i18n
+      wideLayout: root.wideLayout
       subTab: root.initialLogsSubTab
       foreground: root.foreground
       accent: root.accent
